@@ -4,7 +4,13 @@ A read-only situation report for any area in the United States, from public agen
 
 This is an independent CloudTAK plugin inspired by takwerx's Sit Rep for ATAK. It is not made or supported by takwerx.
 
-**In development.** The server part works. There is no CloudTAK panel or installer yet.
+**In development.** The report and the CloudTAK panel are built. There is no installer yet.
+
+## Using it
+
+Open **Sit Rep** in the CloudTAK menu and pick an area: search for a county or city, draw an area by tapping its corners, use what the map shows, or use a shape already on your map. Sections with places have a **Show on map** switch. **Copy** copies the whole report as text.
+
+The outline, the drawing and the places show only in your own browser. They are not saved as map items or sent to TAK Server. An area can be up to 10,000 square miles.
 
 ## What a report covers
 
@@ -29,6 +35,7 @@ Each section is fetched on its own. If a source does not answer, that section sa
 
 ## Files
 
+- `plugin/`: the CloudTAK panel. Goes in `app/plugins/area-report/`.
 - `server/area-report.ts`: builds the report. Goes in CloudTAK's `api/stateless/lib/`.
 - `server/plugin-area-report.ts`: the CloudTAK routes. Goes in `api/stateless/routes/`.
 - `scripts/try.mjs`: prints a report without CloudTAK: `node scripts/try.mjs Salina KS city` (Node 24 or later).
