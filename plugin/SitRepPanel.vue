@@ -141,7 +141,7 @@
                         class='d-flex align-items-center gap-2 py-2'
                     >
                         <span class='spinner-border spinner-border-sm' />
-                        Asking 16 public sources. Large areas can take half a minute.
+                        Asking public sources. Large areas can take half a minute.
                     </div>
                     <div
                         v-if='state.error'
@@ -182,14 +182,14 @@
                                 <span class='text-secondary'>{{ l.label }}: </span>
                                 <span v-text='l.value' />
                             </div>
-                            <template v-if='s.places.length'>
+                            <template v-if='s.places.length || s.shapes?.length'>
                                 <TablerToggle
                                     :model-value='state.shown.includes(s.id)'
-                                    :label='`Show on map (${s.places.length})`'
+                                    :label='`Show on map (${s.places.length + (s.shapes?.length || 0)})`'
                                     @update:model-value='toggle(s.id)'
                                 />
                                 <div
-                                    v-if='state.shown.includes(s.id)'
+                                    v-if='state.shown.includes(s.id) && s.places.length'
                                     class='list-group sitrep-list'
                                 >
                                     <button
@@ -223,7 +223,9 @@
                 </template>
 
                 <div class='small text-secondary mt-2'>
-                    Sit Rep for CloudTAK v{{ VERSION }}. For planning only: confirm anything critical with the agency. Inspired by takwerx's Sit Rep for ATAK; not made or supported by takwerx.
+                    Sit Rep for CloudTAK v{{ VERSION }}. For planning only: confirm anything critical with the agency.
+                    Data: public agencies and the Sit Rep catalogs (TAKWERX), with each section's source shown in it.
+                    Independent plugin, inspired by takwerx's Sit Rep for ATAK; Sit Rep catalog data is used with TAKWERX's permission.
                 </div>
             </div>
         </template>
@@ -243,7 +245,7 @@ import { drawArea, placeColor, viewArea, zoomToArea, zoomToPlace } from './lib/m
 import { VERSION } from './version.ts';
 
 /** Sections open at first: what is happening now */
-const OPEN = ['jurisdiction', 'alerts', 'weather', 'tfrs', 'people'];
+const OPEN = ['jurisdiction', 'alerts', 'weather', 'evac', 'roads', 'calls', 'tfrs', 'people'];
 
 const router = useRouter();
 const text = ref('');

@@ -9,6 +9,7 @@ import { std } from './host.ts';
 export type Area = Polygon | MultiPolygon;
 export type AreaMatch = { id: string; name: string; state: string; kind: 'county' | 'city' };
 export type Place = { kind: string; name: string; detail: string; lat: number; lon: number; inside: boolean };
+export type Shape = { kind: string; name: string; detail: string; closed: boolean; coords: [number, number][] };
 export type Section = {
     id: string;
     title: string;
@@ -17,6 +18,7 @@ export type Section = {
     source: string;
     lines: { label: string; value: string }[];
     places: Place[];
+    shapes: Shape[];
 };
 export type Report = {
     generated: string;
@@ -94,5 +96,6 @@ export function reportText(): string {
         if (s.note) out.push(s.lines.length ? `(${s.note})` : s.note);
         out.push(`Source: ${s.source}`, '');
     }
+    if (r.sections.some((s) => s.source.includes('TAKWERX'))) out.push('Data: Sit Rep catalogs (TAKWERX), and each section\'s source above.');
     return out.join('\n');
 }

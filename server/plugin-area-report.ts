@@ -2,14 +2,15 @@
  * Sit Rep for CloudTAK - server routes
  *
  * An independent CloudTAK plugin inspired by takwerx's Sit Rep for ATAK.
- * Not made or supported by takwerx.
+ * Data from the Sit Rep catalogs is used with TAKWERX's permission.
  *
  * - GET  /area-report/search?q=Salina   Counties and cities by name (logged-in users)
  * - GET  /area-report/area/:id          Outline of a county or city (logged-in users)
  * - POST /area-report                   Build a report for an area (logged-in users)
  *
  * The browser only ever talks to CloudTAK, so no Content-Security-Policy changes
- * are needed. The report itself is built in ../lib/area-report.ts.
+ * are needed, and the addresses of the Sit Rep catalogs never reach the browser.
+ * The report itself is built in ../lib/area-report.ts.
  */
 import { createHash } from 'node:crypto';
 import { Type } from '@sinclair/typebox';
@@ -55,6 +56,13 @@ const ReportJson = Type.Object({
             lat: Type.Number(),
             lon: Type.Number(),
             inside: Type.Boolean(),
+        })),
+        shapes: Type.Array(Type.Object({
+            kind: Type.String(),
+            name: Type.String(),
+            detail: Type.String(),
+            closed: Type.Boolean(),
+            coords: Type.Array(Type.Array(Type.Number())),
         })),
     })),
 });
@@ -124,7 +132,7 @@ export default async function router(schema: Schema, config: ConfigStateless) {
     await schema.post('/area-report', {
         name: 'Area Report',
         group: 'AreaReport',
-        description: 'Build a situation report for an area from public agency data',
+        description: 'Build a situation report for an area from public agency data and the Sit Rep catalogs',
         body: Type.Object({
             area: AreaJson,
         }),

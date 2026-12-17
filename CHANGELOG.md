@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.1.0 (in development)
+## 0.2.0 (in development)
+
+- New sections from the Sit Rep catalogs (TAKWERX), used with their permission: evacuation zones, road incidents, calls for service, airspace, hospitals (ER, trauma level, burn and pediatric care, helipad), nursing homes and dialysis, supplies and services, cooling and warming centers, power lines.
+- Hospitals moved out of "Hospitals, stations and schools" into their own section. If the hospital catalog is not available, the shorter USGS list is used.
+- Power lines, airspace and evacuation zones can be shown on the map as lines and outlines.
+- Fix: the flood section took over 30 seconds for large counties and was reported as not available. It now checks about 100 evenly spaced points, in about 10 seconds for any size of area.
+- Fix: a big city's outline (for example Houston) had too many points to make a report. It is now drawn more coarsely when needed.
+- The map shows up to 300 dots of each kind, so a report for a large county stays small enough for a phone.
+
+## 0.1.0
 
 - Report engine with 16 sections, and the CloudTAK server routes.
 - CloudTAK panel: find a county or city, draw an area, use the map view or an existing shape; places on the map; copy as text.

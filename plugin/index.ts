@@ -6,7 +6,7 @@
  * Nothing is saved as a map item or sent to TAK Server.
  *
  * An independent CloudTAK plugin inspired by takwerx's Sit Rep for ATAK.
- * Not made or supported by takwerx.
+ * Data from the Sit Rep catalogs is used with TAKWERX's permission.
  */
 import type { App } from 'vue';
 import { markRaw, watch } from 'vue';

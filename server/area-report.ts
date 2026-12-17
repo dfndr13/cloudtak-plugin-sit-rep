@@ -2,18 +2,23 @@
  * Sit Rep for CloudTAK - report engine
  *
  * An independent CloudTAK plugin inspired by takwerx's Sit Rep for ATAK.
- * Not made or supported by takwerx. Every source here is a public service.
+ * Public agency services, plus the Sit Rep catalogs TAKWERX publishes, used
+ * with their permission (see "Sit Rep catalogs" below).
  *
  * Takes an area (polygon) and returns a read-only report. Each section is
  * fetched on its own: one that fails says so and the others still work.
  * No CloudTAK imports, so it can be run and tested by itself.
  */
 
+import { gunzipSync } from 'node:zlib';
+
 type Pt = [number, number]; // lon, lat
 type Ring = Pt[];
 export type Area = { type: 'Polygon' | 'MultiPolygon'; coordinates: unknown };
 export type Line = { label: string; value: string };
 export type Place = { kind: string; name: string; detail: string; lat: number; lon: number; inside: boolean };
+/** A line or outline for the map (power lines, airspace, evacuation zones) */
+export type Shape = { kind: string; name: string; detail: string; closed: boolean; coords: Pt[] };
 export type Section = {
     id: string;
     title: string;
@@ -23,6 +28,7 @@ export type Section = {
     source: string;
     lines: Line[];
     places: Place[];
+    shapes: Shape[];
 };
 export type Report = {
     generated: string;
@@ -52,6 +58,8 @@ const SECTION_MS = 30 * 1000;
 const MAX_BYTES = 25 * 1024 * 1024;
 const MAX_VERTICES = 5000;
 export const MAX_SQMI = 10000;
+/** Dots per kind on the map, so a city's hundreds of fuel stations don't crowd out the rest (and the report stays small) */
+const PLACES_PER_KIND = 300;
 
 const TIGER = 'https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb';
 const COUNTIES = `${TIGER}/State_County/MapServer/1`;
@@ -253,7 +261,8 @@ const day = (v: unknown) => {
     return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
 };
 
-type Body = { lines?: Line[]; places?: Place[]; note?: string };
+/** none: what to say instead of the usual 'nothing here' when there are no lines */
+type Body = { lines?: Line[]; places?: Place[]; shapes?: Shape[]; note?: string; none?: string; source?: string };
 
 // ---------------------------------------------------------------------------
 // Sections
@@ -505,26 +514,40 @@ async function risk(ctx: Ctx): Promise<Body> {
     return { lines, note: 'FEMA rating for the whole county.' };
 }
 
+/** Points asked about one by one: about 5% either way, and the same time whatever the size of the area */
+const FLOOD_POINTS = 100;
+
 async function flood(ctx: Ctx): Promise<Body> {
-    const pts = samplePoints(ctx.rings, 40);
-    const found = await queryAll(FLOOD, { ...within(ctx.rings), where: "SFHA_TF = 'T'", outFields: 'FLD_ZONE', returnGeometry: 'true', maxAllowableOffset: '0.0005', geometryPrecision: '5', orderByFields: 'OBJECTID' });
-    const any = found.features.length ? null : await query(FLOOD, { ...within(ctx.rings), outFields: 'FLD_ZONE', resultRecordCount: '1' });
-    if (any && !any.features.length) return {};
-    const shapes = found.features.filter((f) => f.geometry?.rings).map((f) => ({ rings: f.geometry!.rings!, box: bounds(f.geometry!.rings!) }));
-    const wet = pts.filter((p) => shapes.some((s) => p[0] >= s.box[0] && p[0] <= s.box[2] && p[1] >= s.box[1] && p[1] <= s.box[3] && inRings(p, s.rings))).length;
-    const pct = pts.length ? (100 * wet) / pts.length : 0;
-    const zones = [...new Set(found.features.map((f) => str(f.attributes.FLD_ZONE)))].sort();
+    // Downloading the zone shapes of a large county took over 30 seconds; a yes/no
+    // question per point takes under a second each, a dozen at a time
+    let grid = 10;
+    let pts = samplePoints(ctx.rings, grid);
+    while (pts.length < FLOOD_POINTS * 0.7 && grid < 40) pts = samplePoints(ctx.rings, (grid += 2));
+    if (!pts.length) pts = [ctx.center];
+    const multipoint = { geometry: JSON.stringify({ points: pts, spatialReference: { wkid: 4326 } }), geometryType: 'esriGeometryMultipoint', inSR: '4326', spatialRel: 'esriSpatialRelIntersects' };
+    const [answers, zones] = await Promise.all([
+        inTurn(pts, 12, (p) => getJson(`${FLOOD}/query`, { f: 'json', geometry: `${p[0]},${p[1]}`, geometryType: 'esriGeometryPoint', inSR: '4326', spatialRel: 'esriSpatialRelIntersects', where: "SFHA_TF = 'T'", returnCountOnly: 'true' })
+            .then((j) => (Number.isFinite(j.count) ? (j.count > 0 ? 1 : 0) : null)).catch(() => null)),
+        query(FLOOD, { ...multipoint, where: "SFHA_TF = 'T'", outFields: 'FLD_ZONE', returnDistinctValues: 'true' }).then((r) => r.features.map((f) => str(f.attributes.FLD_ZONE)).filter(Boolean).sort()).catch(() => [] as string[]),
+    ]);
+    const known = answers.filter((a): a is 0 | 1 => a !== null);
+    if (known.length < pts.length / 2) throw new Error('Too few flood answers');
+    const wet = known.filter((a) => a === 1).length;
+    if (!wet) {
+        const any = await query(FLOOD, { ...within(ctx.rings), outFields: 'FLD_ZONE', resultRecordCount: '1' });
+        if (!any.features.length) return {};
+    }
+    const pct = (100 * wet) / known.length;
     return {
         lines: [
-            { label: 'High-risk flood zone', value: !found.features.length ? 'None mapped' : found.more ? `At least ${Math.round(pct)}% of the area` : pct < 1 ? 'Under 1% of the area' : `About ${Math.round(pct)}% of the area` },
+            { label: 'High-risk flood zone', value: !wet ? 'None found at the sample points' : pct < 3 ? 'A small part of the area' : `About ${Math.round(pct)}% of the area` },
             ...(zones.length ? [{ label: 'Zones', value: zones.join(', ') }] : []),
         ],
-        note: 'High risk = at least a 1% chance of flooding in any year.',
+        note: `High risk = at least a 1% chance of flooding in any year. Checked at ${known.length} evenly spaced points, so small zones can be missed.`,
     };
 }
 
 const STRUCTURE_KINDS: { layer: number; kind: string; plural: string }[] = [
-    { layer: 49, kind: 'Hospital', plural: 'Hospitals' },
     { layer: 50, kind: 'Ambulance', plural: 'Ambulance services' },
     { layer: 51, kind: 'Fire/EMS station', plural: 'Fire and EMS stations' },
     { layer: 53, kind: 'Police station', plural: 'Police stations' },
@@ -543,25 +566,18 @@ async function facilities(ctx: Ctx): Promise<Body> {
     const lines: Line[] = [];
     const places: Place[] = [];
     const missing: string[] = [];
+    let capped = false;
     const results = await Promise.allSettled(STRUCTURE_KINDS.map((k) => query(`${STRUCTURES}/${k.layer}`, { ...within(ctx.rings), outFields: 'name,address,city', returnGeometry: 'true' })));
     if (results.every((r) => r.status === 'rejected')) throw new Error('Source not available');
-    let hospitals: number | null = null;
     results.forEach((r, i) => {
         const k = STRUCTURE_KINDS[i];
         if (r.status === 'rejected') { missing.push(k.plural.toLowerCase()); return; }
         const found = r.value.features.map((f) => structurePlace(f, k.kind, true)).filter((p): p is Place => !!p);
-        if (k.kind === 'Hospital') hospitals = found.length;
-        places.push(...found);
+        places.push(...found.slice(0, PLACES_PER_KIND));
+        if (found.length > PLACES_PER_KIND) capped = true;
         if (found.length) lines.push({ label: k.plural, value: `${num(found.length)}${r.value.more ? ' or more' : ''}${found.length <= 6 ? `: ${found.map((p) => p.name).join('; ')}` : ''}` });
     });
-    if (hospitals === 0) {
-        const near = await query(`${STRUCTURES}/49`, { ...around(ctx.center, 75), outFields: 'name,address,city', returnGeometry: 'true' }).catch(() => null);
-        const list = (near?.features || []).map((f) => structurePlace(f, 'Hospital', false)).filter((p): p is Place => !!p)
-            .map((p) => ({ p, d: miles(ctx.center, [p.lon, p.lat]) })).sort((a, b) => a.d - b.d).slice(0, 3);
-        places.push(...list.map((x) => x.p));
-        lines.unshift({ label: 'Hospitals', value: near ? `None in the area.${list.length ? ` Nearest: ${list.map((x) => `${x.p.name}, ${x.p.detail.split(', ').pop()} (${num(x.d)} mi)`).join('; ')}` : ''}` : 'None in the area.' });
-    }
-    return { lines, places, note: ['Straight-line distances from the center of the area. Call ahead to confirm services.', missing.length ? `Not available: ${missing.join(', ')}.` : ''].filter(Boolean).join(' ') };
+    return { lines, places, note: [capped ? `The map shows up to ${PLACES_PER_KIND} of each kind.` : '', missing.length ? `Not available: ${missing.join(', ')}.` : ''].filter(Boolean).join(' ') };
 }
 
 async function dams(ctx: Ctx): Promise<Body> {
@@ -650,19 +666,686 @@ async function earthquakes(ctx: Ctx): Promise<Body> {
     return { lines: json.features.map((f: any) => ({ label: `Magnitude ${f.properties.mag.toFixed(1)}`, value: `${f.properties.place}, ${day(f.properties.time)}` })), note: 'Last 30 days, magnitude 2 and up, within 60 miles.' }; // eslint-disable-line @typescript-eslint/no-explicit-any
 }
 
+// ---------------------------------------------------------------------------
+// Sit Rep catalogs (TAKWERX)
+//
+// Hospitals, care homes, places, power lines, airspace, road incidents,
+// evacuation zones, 911 call feeds and cooling/warming centers come from the
+// catalogs TAKWERX publishes for Sit Rep, used with their permission. Their
+// rules, which this code keeps:
+// - fetch only while a report is being made, never ahead of time
+// - check each catalog at most once a day, with its ETag
+// - take addresses from the catalogs; only the entry points below are fixed
+// - check the format, and fail quietly (section "Not available") if it changed
+// - 911 feeds come from the agency itself, at most every 5 minutes
+// - the browser never sees these addresses: only this server fetches them
+// ---------------------------------------------------------------------------
+
+const MAPDEPOT = 'https://mapdepot.takwerx.org';
+const CATALOG = {
+    hospitals: `${MAPDEPOT}/iwi/hospitals/hospitals.json.gz`,
+    places: `${MAPDEPOT}/sitrep/places/places.json`,
+    care: `${MAPDEPOT}/sitrep/care/care.json`,
+    power: `${MAPDEPOT}/sitrep/power/power.json`,
+    centers: `${MAPDEPOT}/sitrep/centers/catalog.json`,
+    calls: `${MAPDEPOT}/sitrep/calls/catalog.json`,
+    evac: `${MAPDEPOT}/evaczone/catalog.json`,
+    airspace: `${MAPDEPOT}/airaware/airspace/tiles/`,
+    roads: 'https://cams.takwerx.org/traffic511/index.json',
+};
+const RELAY_HOST = 'cams.takwerx.org';
+const VIA = 'through Sit Rep catalogs (TAKWERX)';
+const MINUTE = 60 * 1000;
+const DAY = 24 * 60 * MINUTE;
+/** Answers kept in memory, oldest dropped first */
+const KEPT_MAX = 500;
+const MAX_SHAPES = 3000;
+/** Points in all power lines together: the report goes to phones too */
+const MAX_LINE_POINTS = 6000;
+
+type Kept = { at: number; etag: string; modified: string; data: unknown };
+const kept = new Map<string, Kept>();
+const fetching = new Map<string, Promise<unknown>>();
+
+/** For the checks: start again as if nothing had been fetched */
+export function forgetKept(): void {
+    kept.clear();
+}
+
+/** Only plain https addresses with a name: a changed catalog can't point this server at itself */
+function safeUrl(u: unknown, base?: string): string {
+    const url = new URL(str(u), base);
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) throw new Error('Unexpected address in a catalog');
+    const host = url.hostname.toLowerCase();
+    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')
+        || /^[\d.]+$/.test(host) || host.includes(':') || host.startsWith('[') || !host.includes('.')) {
+        throw new Error('Unexpected address in a catalog');
+    }
+    return url.toString();
+}
+
+/**
+ * Fetch JSON (or gzipped JSON) and keep it. Within `fresh` the kept copy is used
+ * without asking; after that the source is asked with its ETag / date, so an
+ * unchanged file costs a 304. A missing file is kept as null when allowed.
+ */
+async function fetchKept(url: string, opts: { fresh: number; gzip?: boolean; missingOk?: boolean }): Promise<any> { // eslint-disable-line @typescript-eslint/no-explicit-any
+    const have = kept.get(url);
+    if (have && Date.now() - have.at < opts.fresh) {
+        kept.delete(url);
+        kept.set(url, have);
+        return have.data;
+    }
+    const busy = fetching.get(url);
+    if (busy) return busy;
+    const job = (async () => {
+        const headers: Record<string, string> = { 'User-Agent': USER_AGENT, Accept: 'application/json, application/geo+json, application/gzip' };
+        if (have?.etag) headers['If-None-Match'] = have.etag;
+        if (have?.modified) headers['If-Modified-Since'] = have.modified;
+        const res = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
+        let data: unknown;
+        if (res.status === 304 && have) {
+            data = have.data;
+        } else if (res.status === 404 && opts.missingOk) {
+            data = null;
+        } else {
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            if (Number(res.headers.get('content-length') || 0) > MAX_BYTES) throw new Error('Answer too large');
+            const raw = Buffer.from(await res.arrayBuffer());
+            if (raw.length > MAX_BYTES) throw new Error('Answer too large');
+            // A .gz file is gzipped bytes, unless the server already undid it
+            const text = opts.gzip && raw[0] === 0x1f && raw[1] === 0x8b ? gunzipSync(raw, { maxOutputLength: 4 * MAX_BYTES }).toString('utf8') : raw.toString('utf8');
+            data = JSON.parse(text);
+        }
+        kept.delete(url);
+        kept.set(url, { at: Date.now(), etag: res.headers.get('etag') || have?.etag || '', modified: res.headers.get('last-modified') || have?.modified || '', data });
+        while (kept.size > KEPT_MAX) kept.delete(kept.keys().next().value as string);
+        return data;
+    })().finally(() => fetching.delete(url));
+    fetching.set(url, job);
+    return job;
+}
+
+/** The catalog is not laid out the way this version expects */
+function expect(ok: unknown, what: string): asserts ok {
+    if (!ok) throw new Error(`Unexpected format: ${what}`);
+}
+
+const floorTo = (v: number, step: number) => Math.floor(v / step) * step;
+
+/** Tile keys "lat_lon" covering a box, padded by miles */
+function tileKeys(bbox: [number, number, number, number], step: number, padMiles = 0): string[] {
+    const padLat = padMiles / 69;
+    const padLon = padLat / Math.max(0.2, Math.cos((((bbox[1] + bbox[3]) / 2) * Math.PI) / 180));
+    const keys: string[] = [];
+    for (let lat = floorTo(bbox[1] - padLat, step); lat <= floorTo(bbox[3] + padLat, step); lat += step) {
+        for (let lon = floorTo(bbox[0] - padLon, step); lon <= floorTo(bbox[2] + padLon, step); lon += step) keys.push(`${lat}_${lon}`);
+    }
+    return keys.slice(0, 200);
+}
+
+/** Run jobs a few at a time */
+async function inTurn<T, R>(items: T[], n: number, job: (item: T) => Promise<R>): Promise<R[]> {
+    const out: R[] = Array.from({ length: items.length });
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
+        while (next < items.length) {
+            const i = next++;
+            out[i] = await job(items[i]);
+        }
+    }));
+    return out;
+}
+
+/** Rows of the tiles of a manifest-and-tiles pack (places, care, power) that cover the box */
+async function packRows(manifestUrl: string, bbox: [number, number, number, number], defaultStep: number): Promise<{ manifest: any; rows: unknown[][] }> { // eslint-disable-line @typescript-eslint/no-explicit-any
+    const manifest = await fetchKept(manifestUrl, { fresh: DAY });
+    expect(manifest && manifest.format === 1 && manifest.tiles && typeof manifest.tiles === 'object', 'pack manifest');
+    const step = Math.max(1, Math.min(10, Number(manifest.tile_degrees) || defaultStep));
+    const keys = tileKeys(bbox, step).filter((k) => manifest.tiles[k]);
+    const tiles = await inTurn(keys, 6, (k) => {
+        // The tile's checksum is part of what is kept, so a new tile is fetched once and an old one never again
+        const sha = str(manifest.tiles[k]?.sha256);
+        return fetchKept(safeUrl(`tiles/${k}.json.gz`, manifestUrl) + (sha ? `#${sha}` : ''), { fresh: sha ? Infinity : DAY, gzip: true });
+    });
+    const rows: unknown[][] = [];
+    for (const t of tiles) {
+        expect(Array.isArray(t), 'pack tile');
+        for (const r of t) if (Array.isArray(r)) rows.push(r);
+    }
+    return { manifest, rows };
+}
+
+const inBox = (p: Pt, b: [number, number, number, number]) => p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3];
+const insideArea = (ctx: Ctx, p: Pt) => Number.isFinite(p[0]) && Number.isFinite(p[1]) && inBox(p, ctx.bbox) && inRings(p, ctx.rings);
+const boxesTouch = (a: [number, number, number, number], b: [number, number, number, number]) => !(a[0] > b[2] || b[0] > a[2] || a[1] > b[3] || b[1] > a[3]);
+
+/** Does a line (lon,lat pairs) cross or sit in the area */
+function lineTouches(line: Pt[], ctx: Ctx): boolean {
+    if (!line.length || !boxesTouch(bounds([line]), ctx.bbox)) return false;
+    if (line.some((p) => insideArea(ctx, p))) return true;
+    for (const r of ctx.rings) for (let i = 1; i < r.length; i++) {
+        for (let j = 1; j < line.length; j++) if (segmentsCross(r[i - 1], r[i], line[j - 1], line[j])) return true;
+    }
+    return false;
+}
+
+const round5 = (n: number) => Math.round(n * 1e5) / 1e5;
+const shapeOf = (kind: string, name: string, detail: string, coords: Pt[], closed: boolean): Shape => ({ kind, name, detail, closed, coords: coords.map(([x, y]) => [round5(x), round5(y)]) });
+
+/** Nearest few places to the center, with miles */
+function nearest<T extends { lat: number; lon: number }>(ctx: Ctx, items: T[], n: number, maxMiles: number): { item: T; mi: number }[] {
+    return items.map((item) => ({ item, mi: miles(ctx.center, [item.lon, item.lat]) })).filter((x) => x.mi <= maxMiles).sort((a, b) => a.mi - b.mi).slice(0, n);
+}
+
+const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V'];
+const ER: Record<string, string> = { yes: 'ER', basic: 'basic ER', comprehensive: 'comprehensive ER', standby: 'standby ER' };
+
+type Hospital = { name: string; city: string; state: string; lat: number; lon: number; er?: string; trauma?: number; ped?: number; burn?: { name?: string; adult?: boolean; ped?: boolean }; pad?: { charted?: boolean; id?: string } };
+
+function hospitalDetail(h: Hospital): string {
+    return [
+        ER[str(h.er)] || 'no ER on record',
+        ROMAN[Number(h.trauma)] ? `Level ${ROMAN[Number(h.trauma)]} trauma` : '',
+        ROMAN[Number(h.ped)] ? `Level ${ROMAN[Number(h.ped)]} pediatric trauma` : '',
+        h.burn ? `burn center${h.burn.adult === false ? ' (children)' : h.burn.ped === false ? ' (adults)' : ''}` : '',
+        h.pad ? (h.pad.charted && h.pad.id ? `helipad ${str(h.pad.id)}` : 'helipad') : '',
+    ].filter(Boolean).join(', ');
+}
+
+async function hospitalsUsgs(ctx: Ctx): Promise<Body> {
+    const found = await query(`${STRUCTURES}/49`, { ...within(ctx.rings), outFields: 'name,address,city', returnGeometry: 'true' });
+    const places = found.features.map((f) => structurePlace(f, 'Hospital', true)).filter((p): p is Place => !!p);
+    const lines = places.slice(0, 15).map((p) => ({ label: p.name, value: p.detail }));
+    if (!places.length) {
+        const near = await query(`${STRUCTURES}/49`, { ...around(ctx.center, 75), outFields: 'name,address,city', returnGeometry: 'true' }).catch(() => null);
+        const list = nearest(ctx, (near?.features || []).map((f) => structurePlace(f, 'Hospital', false)).filter((p): p is Place => !!p), 3, 75);
+        places.push(...list.map((x) => x.item));
+        lines.push({ label: 'Hospitals', value: `None in the area.${list.length ? ` Nearest: ${list.map((x) => `${x.item.name} (${num(x.mi)} mi)`).join('; ')}` : ''}` });
+    }
+    return { lines, places, source: 'USGS National Map', note: 'The hospital catalog was not available, so this is the shorter USGS list. Call ahead to confirm services.' };
+}
+
+async function hospitals(ctx: Ctx): Promise<Body> {
+    let data;
+    try {
+        data = await fetchKept(CATALOG.hospitals, { fresh: DAY, gzip: true });
+        expect(data && data.version === 2 && Array.isArray(data.hospitals), 'hospitals');
+    } catch (err) {
+        console.error('area-report: hospitals catalog:', err instanceof Error ? err.message : err);
+        return hospitalsUsgs(ctx);
+    }
+    const all = (data.hospitals as Hospital[]).filter((h) => h && Number.isFinite(h.lat) && Number.isFinite(h.lon) && h.name);
+    const inside = all.filter((h) => insideArea(ctx, [h.lon, h.lat]))
+        .sort((a, b) => (Number(a.trauma) || 9) - (Number(b.trauma) || 9) || a.name.localeCompare(b.name));
+    const place = (h: Hospital, isIn: boolean): Place => ({ kind: 'Hospital', name: str(h.name), detail: [hospitalDetail(h), str(h.city)].filter(Boolean).join(', '), lat: h.lat, lon: h.lon, inside: isIn });
+    const lines: Line[] = inside.slice(0, 15).map((h) => ({ label: str(h.name), value: `${str(h.city)}: ${hospitalDetail(h)}` }));
+    if (inside.length > 15) lines.push({ label: 'And', value: `${inside.length - 15} more (Show on map lists them all)` });
+    const places = inside.map((h) => place(h, true));
+    if (!inside.some((h) => h.er)) {
+        const near = nearest(ctx, all.filter((h) => h.er && !inside.includes(h)), 3, 150);
+        lines.unshift({ label: inside.length ? 'No ER in the area. Nearest with an ER' : 'None in the area. Nearest with an ER', value: near.length ? near.map((x) => `${x.item.name}, ${x.item.city} (${num(x.mi)} mi)`).join('; ') : 'none within 150 mi' });
+        places.push(...near.map((x) => place(x.item, false)));
+    }
+    if (!inside.some((h) => Number(h.trauma) === 1 || Number(h.trauma) === 2)) {
+        const near = nearest(ctx, all.filter((h) => Number(h.trauma) === 1 || Number(h.trauma) === 2), 1, 250)[0];
+        if (near) {
+            lines.push({ label: 'Nearest Level I or II trauma center', value: `${near.item.name}, ${near.item.city} (${num(near.mi)} mi)` });
+            if (!places.some((p) => p.name === near.item.name && p.lat === near.item.lat)) places.push(place(near.item, false));
+        }
+    }
+    return {
+        lines, places,
+        source: `CMS, HHS, HIFLD and state agencies, ${VIA}`,
+        note: ['Straight-line distances from the center of the area. Call ahead to confirm services.', str(data.credit)].filter(Boolean).join(' '),
+    };
+}
+
+async function care(ctx: Ctx): Promise<Body> {
+    const { manifest, rows } = await packRows(CATALOG.care, ctx.bbox, 2);
+    const kinds: Record<string, { label: string; kind: string; places: Place[] }> = {
+        care: { label: 'Nursing homes', kind: 'Nursing home', places: [] },
+        dialysis: { label: 'Dialysis centers', kind: 'Dialysis', places: [] },
+    };
+    for (const r of rows) {
+        const [kind, name, lat, lon, address, city, , phone, detail] = r;
+        const k = kinds[str(kind)];
+        if (!k || !insideArea(ctx, [Number(lon), Number(lat)])) continue;
+        k.places.push({ kind: k.kind, name: str(name), detail: [str(detail), str(address), str(city), str(phone)].filter(Boolean).join(', '), lat: Number(lat), lon: Number(lon), inside: true });
+    }
+    const lines: Line[] = [];
+    for (const k of Object.values(kinds)) {
+        if (!k.places.length) continue;
+        k.places.sort((a, b) => a.name.localeCompare(b.name));
+        lines.push({ label: k.label, value: `${num(k.places.length)}${k.places.length <= 8 ? `: ${k.places.map((p) => p.name).join('; ')}` : ''}` });
+    }
+    return {
+        lines, places: Object.values(kinds).flatMap((k) => k.places),
+        source: `CMS Care Compare, ${VIA}`,
+        note: ['People here may need help to leave and power for equipment.', str(manifest.credit)].filter(Boolean).join(' '),
+    };
+}
+
+const PLACE_KINDS: Record<string, [string, string]> = {
+    urgent: ['Urgent care', 'Urgent care'], pharmacy: ['Pharmacies', 'Pharmacy'], fuel: ['Fuel stations', 'Fuel'],
+    grocery: ['Grocery stores', 'Grocery'], animal: ['Animal shelters', 'Animal shelter'], fair: ['Fairgrounds and rodeo grounds', 'Fairgrounds'],
+    equestrian: ['Equestrian facilities', 'Equestrian'],
+};
+
+async function supplies(ctx: Ctx): Promise<Body> {
+    const { manifest, rows } = await packRows(CATALOG.places, ctx.bbox, 2);
+    const kinds = new Map<string, Place[]>();
+    for (const r of rows) {
+        const [cat, name, lat, lon, address, city, , phone] = r;
+        if (!insideArea(ctx, [Number(lon), Number(lat)])) continue;
+        const key = str(cat);
+        const list = kinds.get(key) || [];
+        list.push({ kind: (PLACE_KINDS[key] || [key, key])[1], name: str(name), detail: [str(address), str(city), str(phone)].filter(Boolean).join(', '), lat: Number(lat), lon: Number(lon), inside: true });
+        kinds.set(key, list);
+    }
+    const order = [...Object.keys(PLACE_KINDS), ...[...kinds.keys()].filter((k) => !PLACE_KINDS[k]).sort()];
+    const lines: Line[] = [];
+    const places: Place[] = [];
+    for (const key of order) {
+        const list = (kinds.get(key) || []).sort((a, b) => a.name.localeCompare(b.name));
+        if (!list.length) continue;
+        lines.push({ label: (PLACE_KINDS[key] || [key])[0], value: `${num(list.length)}${list.length <= 6 ? `: ${list.map((p) => p.name).join('; ')}` : ''}` });
+        places.push(...list.slice(0, PLACES_PER_KIND));
+    }
+    const capped = order.some((k) => (kinds.get(k)?.length || 0) > PLACES_PER_KIND);
+    return {
+        lines, places,
+        source: `Overture Maps places, ${VIA}`,
+        note: ['From a business listing, so some may have closed. Call ahead.', capped ? `The map shows up to ${PLACES_PER_KIND} of each kind.` : '', str(manifest.credit)].filter(Boolean).join(' '),
+    };
+}
+
+async function powerLines(ctx: Ctx): Promise<Body> {
+    const { manifest, rows } = await packRows(CATALOG.power, ctx.bbox, 1);
+    const seen = new Set<string>();
+    const kv = new Map<string, number>();
+    const operators = new Map<string, number>();
+    const found: { kv: number; shape: Shape }[] = [];
+    let count = 0;
+    for (const r of rows) {
+        const [id, volts, operator, , flat] = r;
+        if (!Array.isArray(flat) || flat.length < 4 || seen.has(str(id))) continue;
+        const line: Pt[] = [];
+        for (let i = 0; i + 1 < flat.length; i += 2) line.push([Number(flat[i]), Number(flat[i + 1])]);
+        if (!lineTouches(line, ctx)) continue;
+        seen.add(str(id));
+        count++;
+        const v = str(volts).split(/[;,]/)[0].trim();
+        const label = parseFloat(v) > 0 ? `${v} kV` : 'voltage not recorded';
+        kv.set(label, (kv.get(label) || 0) + 1);
+        if (str(operator)) operators.set(str(operator), (operators.get(str(operator)) || 0) + 1);
+        // Drawn more simply: a point only every ~50 m along the line, ends kept
+        const simple = line.filter((p, i) => i === 0 || i === line.length - 1 || Math.abs(p[0] - line[i - 1][0]) + Math.abs(p[1] - line[i - 1][1]) > 0.0005);
+        found.push({ kv: parseFloat(v) || 0, shape: shapeOf('Power line', label, str(operator), simple, false) });
+    }
+    // Highest voltage first, so if the map can't show them all it shows the big ones
+    found.sort((a, b) => b.kv - a.kv);
+    const shapes: Shape[] = [];
+    let points = 0;
+    for (const f of found) {
+        if (shapes.length >= MAX_SHAPES || points + f.shape.coords.length > MAX_LINE_POINTS) break;
+        shapes.push(f.shape);
+        points += f.shape.coords.length;
+    }
+    if (!count) return {};
+    const volts = [...kv.entries()].sort((a, b) => (parseFloat(b[0]) || -1) - (parseFloat(a[0]) || -1));
+    return {
+        lines: [
+            { label: 'Line segments', value: num(count) },
+            { label: 'By voltage', value: volts.map(([k, n]) => `${k}: ${n}`).join(', ') },
+            ...(operators.size ? [{ label: 'Operators on record', value: [...operators.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k]) => k).join(', ') }] : []),
+        ],
+        shapes,
+        source: `OpenStreetMap through Overture Maps, ${VIA}`,
+        note: ['Transmission and distribution lines as mapped; small local lines are often missing.', count > shapes.length ? `The map shows ${num(shapes.length)} of them.` : '', str(manifest.credit) || '© OpenStreetMap contributors (ODbL).'].filter(Boolean).join(' '),
+    };
+}
+
+const AIRSPACE_KINDS: Record<string, string> = {
+    CLASS_B: 'Class B airspace', CLASS_C: 'Class C airspace', CLASS_D: 'Class D airspace', MOA: 'Military operations area',
+    RESTRICTED: 'Restricted area', PROHIBITED: 'Prohibited area', WARNING: 'Warning area', ALERT: 'Alert area',
+};
+
+function altitude(val: unknown, uom: unknown, code: unknown): string {
+    const v = Number(val);
+    if (val === null || val === undefined || !Number.isFinite(v)) return '';
+    if (str(uom) === 'FL') return `FL${v}`;
+    if (v === 0 || str(code) === 'SFC') return 'surface';
+    return `${num(v)} ft ${str(code) === 'HEI' ? 'AGL' : str(code) || 'MSL'}`;
+}
+
+async function airspace(ctx: Ctx): Promise<Body> {
+    const tiles = await inTurn(tileKeys(ctx.bbox, 1), 6, (k) => fetchKept(safeUrl(`${k}.json.gz`, CATALOG.airspace), { fresh: DAY, gzip: true, missingOk: true }));
+    const found = new Map<string, { kind: string; name: string; alt: string; rings: Ring[] }>();
+    for (const t of tiles) {
+        if (t === null) continue;
+        expect(t && Array.isArray(t.features), 'airspace tile');
+        for (const f of t.features as Feature[]) {
+            const a = f.attributes || {};
+            const kind = AIRSPACE_KINDS[str(a.LOCALTYPE_TXT)];
+            const rings = f.geometry?.rings;
+            if (!kind || !rings?.length) continue;
+            const name = str(a.NAME_TXT) || str(a.IDENT_TXT) || kind;
+            const alt = [altitude(a.DISTVERTLOWER_VAL, a.DISTVERTLOWER_UOM, a.DISTVERTLOWER_CODE), altitude(a.DISTVERTUPPER_VAL, a.DISTVERTUPPER_UOM, a.DISTVERTUPPER_CODE)].filter(Boolean).join(' to ');
+            // The same airspace can be in more than one tile
+            const key = `${kind}|${name}|${alt}`;
+            const item = found.get(key) || { kind, name, alt, rings: [] };
+            item.rings.push(...rings);
+            found.set(key, item);
+        }
+    }
+    const hits = [...found.values()].filter((x) => ringsTouch(x.rings, ctx.rings)).sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
+    const shapes: Shape[] = [];
+    for (const h of hits) for (const r of h.rings) if (shapes.length < MAX_SHAPES) shapes.push(shapeOf(h.kind, h.name, h.alt, r, true));
+    return {
+        lines: hits.slice(0, 25).map((h) => ({ label: h.kind, value: [h.name, h.alt].filter(Boolean).join(', ') })),
+        shapes,
+        source: `FAA data, ${VIA}`,
+        note: 'Class E airspace is left out. FAA data; this plugin is not endorsed by the FAA. Check current charts and NOTAMs before flying.',
+    };
+}
+
+const ROAD_KINDS: Record<string, string> = { closure: 'Road closure', crash: 'Crash', hazard: 'Hazard', lanes: 'Lane closure', roadwork: 'Roadwork', info: 'Road information' };
+const ROAD_ORDER = ['closure', 'crash', 'hazard', 'lanes', 'roadwork', 'info'];
+
+async function roads(ctx: Ctx): Promise<Body> {
+    const index = await fetchKept(CATALOG.roads, { fresh: MINUTE });
+    expect(index && index.states && typeof index.states === 'object', 'road index');
+    const states = [...new Set(ctx.counties.map((c) => c.state))].filter((s) => index.states[s]?.file);
+    if (!states.length) return { none: 'No traveler information feed for this state' };
+    const files = await Promise.all(states.map((s) => fetchKept(safeUrl(index.states[s].file, CATALOG.roads), { fresh: MINUTE })));
+    const places: Place[] = [];
+    const agencies = new Set<string>();
+    for (const f of files) {
+        expect(f && Array.isArray(f.features), 'road file');
+        for (const ft of f.features) {
+            const c = ft?.geometry?.type === 'Point' ? ft.geometry.coordinates : null;
+            if (!Array.isArray(c) || !insideArea(ctx, [Number(c[0]), Number(c[1])])) continue;
+            const p = ft.properties || {};
+            const agency = str(p.agency);
+            if (agency) agencies.add(agency);
+            places.push({
+                kind: ROAD_KINDS[str(p.kind)] || 'Road information',
+                name: [str(p.where), str(p.headline)].filter(Boolean).join(': ') || 'Road incident',
+                detail: [str(p.details) !== str(p.headline) ? str(p.details) : '', agency, p.reported ? `reported ${day(p.reported)}` : ''].filter(Boolean).join(', '),
+                lat: Number(c[1]), lon: Number(c[0]), inside: true,
+            });
+        }
+    }
+    const rank = (p: Place) => ROAD_ORDER.indexOf(Object.keys(ROAD_KINDS).find((k) => ROAD_KINDS[k] === p.kind) || 'info');
+    places.sort((a, b) => rank(a) - rank(b));
+    const counts = ROAD_ORDER.map((k) => [ROAD_KINDS[k], places.filter((p) => p.kind === ROAD_KINDS[k]).length] as const).filter(([, n]) => n);
+    const listed = places.filter((p) => rank(p) < 5).slice(0, 12);
+    return {
+        lines: places.length ? [
+            { label: 'Incidents', value: counts.map(([k, n]) => `${k.toLowerCase()} ${n}`).join(', ') },
+            ...listed.map((p) => ({ label: p.kind, value: `${p.name} (${p.detail.split(', ').filter((x) => agencies.has(x)).join(', ') || 'state agency'})` })),
+        ] : [],
+        places,
+        source: `${agencies.size ? [...agencies].sort().join(', ') : 'State traveler information'}, ${VIA}`,
+        note: "From each state's traveler information system. Check it before sending people.",
+    };
+}
+
+// --- Evacuation zones -------------------------------------------------------
+
+type EvacSource = { id: string; title: string; publisher: string; st: string; kind: string; url: string; layer: number; where: string; status_field: string; name_field: string; refresh_min?: number; bounds?: number[] };
+
+/** Is this the TAKWERX relay for Genasys Protect, which may only be filtered by state */
+const isRelay = (s: EvacSource) => new URL(s.url).hostname === RELAY_HOST;
+
+async function evacZones(ctx: Ctx): Promise<Body> {
+    const cat = await fetchKept(CATALOG.evac, { fresh: DAY });
+    expect(cat && cat.format === 1 && Array.isArray(cat.sources), 'evacuation catalog');
+    const sources = (cat.sources as EvacSource[]).filter((s) => s && s.url && s.st);
+    const states = [...new Set(ctx.counties.map((c) => c.state))];
+    const jobs: { src: EvacSource; where: string }[] = [];
+    for (const st of states) {
+        const own = sources.filter((s) => s.st === st && (!Array.isArray(s.bounds) || s.bounds.length !== 4
+            // Catalog bounds are [south, west, north, east]
+            || boxesTouch([Number(s.bounds[1]), Number(s.bounds[0]), Number(s.bounds[3]), Number(s.bounds[2])], ctx.bbox)));
+        if (own.length) {
+            for (const s of own) jobs.push({ src: s, where: str(s.where) || '1=1' });
+        } else {
+            // States without their own entry: the relay's "other states" entry, asked for this state only
+            const other = sources.find((s) => s.st === 'US' && isRelay(s));
+            if (other && /^[A-Z]{2}$/.test(st)) jobs.push({ src: other, where: `state_abbr = '${st}'` });
+        }
+    }
+    if (!jobs.length) return {};
+    const lines: Line[] = [];
+    const shapes: Shape[] = [];
+    const publishers = new Set<string>();
+    let zones = 0;
+    const answers = await Promise.allSettled(jobs.map(async ({ src, where }) => {
+        const relay = isRelay(src);
+        const params = new URLSearchParams({ f: 'json', where, outFields: '*', returnGeometry: 'true', outSR: '4326' });
+        // Only public agency services get the area: the relay takes nothing but the state
+        if (!relay) for (const [k, v] of Object.entries({ geometry: ctx.bbox.join(','), geometryType: 'esriGeometryEnvelope', inSR: '4326', spatialRel: 'esriSpatialRelIntersects' })) params.set(k, v);
+        const live = src.kind === 'live';
+        const json = await fetchKept(`${safeUrl(`${src.url.replace(/\/+$/, '')}/${Number(src.layer) || 0}/query`)}?${params}`, { fresh: relay ? MINUTE : live ? Math.max(1, Number(src.refresh_min) || 5) * MINUTE : DAY });
+        expect(json && Array.isArray(json.features), 'evacuation zones');
+        return { src, features: json.features as Feature[] };
+    }));
+    if (answers.every((a) => a.status === 'rejected')) throw new Error('No evacuation source answered');
+    for (const a of answers) {
+        if (a.status !== 'fulfilled') continue;
+        const { src, features } = a.value;
+        const hits = features.filter((f) => f.geometry?.rings?.length && ringsTouch(f.geometry.rings, ctx.rings));
+        if (!hits.length) continue;
+        publishers.add(src.publisher === 'Genasys' ? 'Genasys Protect' : str(src.publisher) || str(src.title));
+        zones += hits.length;
+        const byStatus = new Map<string, { names: Set<string>; reasons: Set<string> }>();
+        for (const f of hits) {
+            const a = f.attributes;
+            const name = [str(a[src.name_field]) || 'zone', str(a.known_as)].filter(Boolean).join(' ');
+            const status = src.status_field ? str(a[src.status_field]) : '';
+            const active = !!status && !/^normal|^none$|^lifted|^clear/i.test(status);
+            const label = src.kind === 'live' ? (active ? status : 'No order') : 'Planning zones';
+            const item = byStatus.get(label) || { names: new Set<string>(), reasons: new Set<string>() };
+            item.names.add(name);
+            const reason = str(a.zone_status_reason).split(/[.\n]/)[0].trim().slice(0, 80);
+            if (active && reason) item.reasons.add(reason);
+            byStatus.set(label, item);
+            if (src.kind !== 'live' || active) for (const r of f.geometry!.rings!) if (shapes.length < MAX_SHAPES) shapes.push(shapeOf(active ? 'Evacuation order or warning' : 'Evacuation zone', name, [label, reason].filter(Boolean).join(': '), r, true));
+        }
+        for (const [label, { names, reasons }] of [...byStatus.entries()].sort((x, y) => (x[0] === 'No order' ? 1 : 0) - (y[0] === 'No order' ? 1 : 0))) {
+            const uniq = [...names].sort();
+            const why = reasons.size && reasons.size <= 2 ? ` (${[...reasons].join('; ')})` : '';
+            lines.push({ label: `${label}, ${str(src.title)}`, value: label === 'No order' ? `${uniq.length} zone${uniq.length > 1 ? 's' : ''} on record, none under orders` : `${uniq.slice(0, 30).join(', ')}${uniq.length > 30 ? ` and ${uniq.length - 30} more` : ''}${why}` });
+        }
+    }
+    return {
+        lines, shapes,
+        source: `${[...publishers].join(', ') || 'Agency evacuation zones'}, ${VIA}`,
+        note: zones ? 'Orders come from the issuing agency. Confirm with them before acting.' : '',
+    };
+}
+
+// --- 911 call feeds and cooling/warming centers ------------------------------
+
+type Feed = Record<string, unknown> & { id: string; agency: string; kind: string; bbox: number[]; adapter: string; url: string };
+
+const feedBox = (f: Feed): [number, number, number, number] | null => (Array.isArray(f.bbox) && f.bbox.length === 4 && f.bbox.every((n) => Number.isFinite(Number(n))) ? f.bbox.map(Number) as [number, number, number, number] : null);
+
+function zoneParts(t: number, zone: string): Record<string, number> {
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(t));
+    return Object.fromEntries(parts.filter((p) => p.type !== 'literal').map((p) => [p.type, Number(p.value)]));
+}
+
+/** A wall-clock time in a time zone, as a real time */
+function fromZone(y: number, mo: number, d: number, h: number, mi: number, s: number, zone: string): number {
+    const guess = Date.UTC(y, mo - 1, d, h, mi, s);
+    const offset = (t: number) => { const p = zoneParts(t, zone); return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - t; };
+    return guess - offset(guess - offset(guess));
+}
+
+/** Socrata "floating" time text (no zone) for a moment, in the feed's zone */
+function floating(t: number, zone: string): string {
+    const p = zoneParts(t, zone);
+    const two = (n: number) => String(n).padStart(2, '0');
+    return `${p.year}-${two(p.month)}-${two(p.day)}T${two(p.hour)}:${two(p.minute)}:${two(p.second)}`;
+}
+
+function callTime(row: Record<string, unknown>, f: Feed, zone: string): number {
+    const v = row[str(f.time)];
+    const kind = str(f.time_kind);
+    if (kind === 'epoch') return Number(v);
+    if (kind === 'epoch_date_hhmm') {
+        const d = new Date(Number(v));
+        const hhmm = str(row[str(f.time_hhmm)]).replace(':', '').padStart(4, '0');
+        return fromZone(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), Number(hhmm.slice(0, 2)), Number(hhmm.slice(2, 4)), 0, zone);
+    }
+    const m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):?(\d\d)?/.exec(str(v));
+    if (!m) return NaN;
+    const [y, mo, d, h, mi, s] = m.slice(1).map((x) => Number(x || 0));
+    return kind === 'utc' ? Date.UTC(y, mo - 1, d, h, mi, s) : fromZone(y, mo, d, h, mi, s, zone);
+}
+
+function pointOf(v: unknown): Pt | null {
+    if (!v || typeof v !== 'object') return null;
+    const o = v as Record<string, unknown>;
+    if (Array.isArray(o.coordinates)) return [Number(o.coordinates[0]), Number(o.coordinates[1])];
+    if (o.longitude !== undefined && o.latitude !== undefined) return [Number(o.longitude), Number(o.latitude)];
+    return null;
+}
+
+/** A feed is read from its agency no more often than this, however many reports ask */
+const CALL_FEED_MS = 5 * MINUTE;
+
+async function feedCalls(ctx: Ctx, f: Feed): Promise<Place[]> {
+    const zone = str(f.tz) || 'UTC';
+    zoneParts(Date.now(), zone); // a zone this server doesn't know fails here
+    const hours = Math.max(1, Math.min(72, Number(f.window_hours) || 2));
+    const since = Date.now() - hours * 3600 * 1000;
+    let rows: { row: Record<string, unknown>; at: Pt | null }[];
+    if (f.adapter === 'socrata') {
+        const t = str(f.time);
+        expect(/^\w+$/.test(t), 'call feed time field');
+        // The window is taken on whole 5-minute steps, so the kept answer is reused between reports
+        const from = Math.floor(since / CALL_FEED_MS) * CALL_FEED_MS;
+        const where = `${t} > '${str(f.time_kind) === 'utc' ? new Date(from).toISOString().slice(0, 19) : floating(from, zone)}'${str(f.where) ? ` AND (${str(f.where)})` : ''}`;
+        const json = await fetchKept(`${safeUrl(f.url)}?${new URLSearchParams({ $where: where, $order: `${t} DESC`, $limit: '1000' })}`, { fresh: CALL_FEED_MS });
+        expect(Array.isArray(json), 'call feed');
+        rows = json.map((row: Record<string, unknown>) => ({ row, at: pointOf(row[str(f.point)]) }));
+    } else if (f.adapter === 'arcgis') {
+        const box = feedBox(f)!;
+        const params = new URLSearchParams({
+            f: 'json', where: str(f.where) || '1=1', outFields: '*', returnGeometry: 'true', outSR: '4326', resultRecordCount: '1000',
+            orderByFields: `${str(f.time)} DESC`, geometry: box.join(','), geometryType: 'esriGeometryEnvelope', inSR: '4326', spatialRel: 'esriSpatialRelIntersects',
+        });
+        const json = await fetchKept(`${safeUrl(f.url).replace(/\/+$/, '')}/query?${params}`, { fresh: CALL_FEED_MS });
+        expect(json && Array.isArray(json.features), 'call feed');
+        rows = (json.features as Feature[]).map((ft) => ({ row: ft.attributes as Record<string, unknown>, at: ft.geometry?.x !== undefined ? [Number(ft.geometry.x), Number(ft.geometry.y)] as Pt : pointOf(ft.attributes[str(f.point)]) }));
+    } else {
+        throw new Error(`Unknown call feed kind ${f.adapter}`);
+    }
+    const out: Place[] = [];
+    for (const { row, at } of rows) {
+        const when = callTime(row, f, zone);
+        if (!at || !insideArea(ctx, at) || !(when >= since) || when > Date.now() + 3600 * 1000) continue;
+        out.push({
+            kind: 'Call', name: str(row[str(f.type)]) || 'Call',
+            detail: [clock(new Date(when).toISOString(), zone), str(row[str(f.address)]), str(row[str(f.place)]), str(f.agency)].filter(Boolean).join(', '),
+            lat: at[1], lon: at[0], inside: true,
+        });
+    }
+    return out;
+}
+
+async function calls(ctx: Ctx): Promise<Body> {
+    const cat = await fetchKept(CATALOG.calls, { fresh: DAY });
+    expect(cat && cat.v === 1 && Array.isArray(cat.feeds), 'call feed catalog');
+    const feeds = (cat.feeds as Feed[]).filter((f) => f && f.url && feedBox(f) && boxesTouch(feedBox(f)!, ctx.bbox));
+    if (!feeds.length) return { none: 'No public call feed covers this area' };
+    const lines: Line[] = [];
+    const places: Place[] = [];
+    const terms: string[] = [];
+    const answers = await Promise.allSettled(feeds.map((f) => feedCalls(ctx, f)));
+    answers.forEach((a, i) => {
+        const f = feeds[i];
+        const hours = Math.max(1, Math.min(72, Number(f.window_hours) || 2));
+        if (a.status === 'rejected') {
+            console.error(`area-report: call feed ${f.id}:`, a.reason instanceof Error ? a.reason.message : a.reason);
+            lines.push({ label: str(f.agency), value: 'feed not available right now' });
+            return;
+        }
+        const types = new Map<string, number>();
+        for (const p of a.value) types.set(p.name, (types.get(p.name) || 0) + 1);
+        lines.push({
+            label: str(f.agency),
+            value: `${str(f.kind) ? `${str(f.kind)}: ` : ''}${num(a.value.length)} in the last ${hours} hours${types.size ? `: ${[...types.entries()].sort((x, y) => y[1] - x[1]).slice(0, 5).map(([k, n]) => `${k} ${n}`).join(', ')}` : ''}`,
+        });
+        places.push(...a.value.slice(0, 300));
+        if (str(f.terms)) terms.push(`${str(f.agency)}: ${str(f.terms)}`);
+    });
+    return {
+        lines, places,
+        source: `${feeds.map((f) => str(f.agency)).join(', ')} (feeds listed by Sit Rep catalogs (TAKWERX))`,
+        note: ['Read from each agency\'s own public feed, which may leave out or delay calls.', ...terms].join(' '),
+    };
+}
+
+async function centers(ctx: Ctx): Promise<Body> {
+    const cat = await fetchKept(CATALOG.centers, { fresh: DAY });
+    expect(cat && cat.v === 1 && Array.isArray(cat.feeds), 'center catalog');
+    const feeds = (cat.feeds as Feed[]).filter((f) => f && f.url && f.adapter === 'list' && feedBox(f) && boxesTouch(feedBox(f)!, ctx.bbox));
+    if (!feeds.length) return { none: 'No published cooling or warming center list covers this area' };
+    const lines: Line[] = [];
+    const places: Place[] = [];
+    const notes: string[] = [];
+    const answers = await Promise.allSettled(feeds.map((f) => fetchKept(safeUrl(f.url), { fresh: DAY })));
+    answers.forEach((a, i) => {
+        const f = feeds[i];
+        const label = `${str(f.kind).replace(/^./, (c) => c.toUpperCase())} centers (${str(f.agency)})`;
+        if (a.status === 'rejected' || !Array.isArray(a.value) || a.value.length < (Number(f.min_rows) || 0)) {
+            lines.push({ label, value: 'list not available right now' });
+            return;
+        }
+        const found: Place[] = [];
+        for (const row of a.value as Record<string, unknown>[]) {
+            const at = pointOf(row[str(f.point)]);
+            if (!at || !insideArea(ctx, at)) continue;
+            found.push({
+                kind: str(f.kind) === 'warming' ? 'Warming center' : 'Cooling center', name: str(row[str(f.name)]) || 'Center',
+                detail: [str(row[str(f.type)]), str(row[str(f.address)]), str(row[str(f.city_field)]), str(row[str(f.phone)]), str(row[str(f.hours)]) ? `hours: ${str(row[str(f.hours)])}` : ''].filter(Boolean).join(', '),
+                lat: at[1], lon: at[0], inside: true,
+            });
+        }
+        lines.push({ label, value: `${num(found.length)}${found.length && found.length <= 6 ? `: ${found.map((p) => p.name).join('; ')}` : ''}` });
+        places.push(...found);
+        notes.push(...[str(f.note), str(f.terms)].filter(Boolean));
+    });
+    return { lines, places, source: `${[...new Set(feeds.map((f) => str(f.agency)))].join(', ')}, ${VIA}`, note: [...new Set(notes)].join(' ') };
+}
+
 type Def = { id: string; title: string; source: string; none: string; run: (ctx: Ctx) => Promise<Body> };
 
 const SECTIONS: Def[] = [
     { id: 'jurisdiction', title: 'Jurisdiction', source: 'US Census Bureau', none: 'No county found here', run: jurisdiction },
     { id: 'alerts', title: 'Weather alerts', source: 'National Weather Service', none: 'No active alerts', run: alerts },
     { id: 'weather', title: 'Weather and daylight', source: 'National Weather Service', none: 'No forecast here', run: weather },
+    { id: 'evac', title: 'Evacuation zones', source: `Agency evacuation zones, ${VIA}`, none: 'No evacuation zones published here', run: evacZones },
+    { id: 'roads', title: 'Road incidents', source: `State traveler information, ${VIA}`, none: 'No road incidents reported here', run: roads },
+    { id: 'calls', title: 'Calls for service', source: 'Agency call feeds listed by Sit Rep catalogs (TAKWERX)', none: 'No calls in the feed here', run: calls },
     { id: 'tfrs', title: 'Flight restrictions', source: 'FAA', none: 'No temporary flight restrictions here', run: tfrs },
+    { id: 'airspace', title: 'Airspace', source: `FAA data, ${VIA}`, none: 'No special airspace here', run: airspace },
     { id: 'wildfires', title: 'Wildfires', source: 'National Interagency Fire Center', none: 'No current or past wildfires on record here', run: wildfires },
     { id: 'people', title: 'People', source: 'CDC and US Census Bureau', none: 'No residents on record here', run: people },
-    { id: 'facilities', title: 'Hospitals, stations and schools', source: 'USGS National Map', none: 'None on record here', run: facilities },
+    { id: 'hospitals', title: 'Hospitals', source: `CMS, HHS, HIFLD and state agencies, ${VIA}`, none: 'None on record here', run: hospitals },
+    { id: 'care', title: 'Nursing homes and dialysis', source: `CMS Care Compare, ${VIA}`, none: 'None on record here', run: care },
+    { id: 'facilities', title: 'Stations, jails and schools', source: 'USGS National Map', none: 'None on record here', run: facilities },
+    { id: 'supplies', title: 'Supplies and services', source: `Overture Maps places, ${VIA}`, none: 'None on record here', run: supplies },
+    { id: 'centers', title: 'Cooling and warming centers', source: `City center lists, ${VIA}`, none: 'No center lists published here', run: centers },
     { id: 'flood', title: 'Flood zones', source: 'FEMA, through Esri', none: 'Not mapped here', run: flood },
     { id: 'dams', title: 'Dams', source: 'US Army Corps of Engineers', none: 'No dams on record here', run: dams },
     { id: 'power', title: 'Power plants', source: 'US Energy Information Administration', none: 'No power plants on record here', run: power },
+    { id: 'powerlines', title: 'Power lines', source: `OpenStreetMap through Overture Maps, ${VIA}`, none: 'No power lines on record here', run: powerLines },
     { id: 'aviation', title: 'Airports and heliports', source: 'FAA, through US DOT', none: 'None on record here', run: aviation },
     { id: 'military', title: 'Military sites', source: 'US DOT', none: 'None on record here', run: military },
     { id: 'terrain', title: 'Terrain', source: 'USGS', none: 'No elevation data here', run: terrain },
@@ -694,8 +1377,13 @@ export async function searchAreas(text: string): Promise<AreaMatch[]> {
 export async function areaOutline(id: string): Promise<Area> {
     const m = /^(county|city)-(\d{5}|\d{7})$/.exec(id);
     if (!m) throw new AreaError('Unknown area');
-    const found = await query(m[1] === 'county' ? COUNTIES : CITIES, { where: `GEOID = '${m[2]}'`, outFields: 'GEOID', returnGeometry: 'true', maxAllowableOffset: '0.0005', geometryPrecision: '5' });
-    const rings = found.features[0]?.geometry?.rings;
+    let rings: Ring[] | undefined;
+    // A big city's outline is drawn more coarsely, to stay under the point limit
+    for (const offset of ['0.0005', '0.002', '0.005']) {
+        const found = await query(m[1] === 'county' ? COUNTIES : CITIES, { where: `GEOID = '${m[2]}'`, outFields: 'GEOID', returnGeometry: 'true', maxAllowableOffset: offset, geometryPrecision: '5' });
+        rings = found.features[0]?.geometry?.rings;
+        if (!rings || rings.reduce((n, r) => n + r.length, 0) <= MAX_VERTICES) break;
+    }
     if (!rings) throw new AreaError('No outline found for this area');
     // Esri outer rings run clockwise (positive area); holes go with the outer ring that contains them
     const outer = rings.filter((r) => squareMiles(r) > 0).map((r) => [r]);
@@ -726,7 +1414,7 @@ export async function buildReport(area: Area, onTiming?: (id: string, ms: number
 
     const ctx: Ctx = { rings, bbox, center, sqmi, counties };
     const sections = await Promise.all(SECTIONS.map(async (def): Promise<Section> => {
-        const base = { id: def.id, title: def.title, source: def.source, lines: [], places: [] };
+        const base = { id: def.id, title: def.title, source: def.source, lines: [], places: [], shapes: [] };
         try {
             const start = Date.now();
             let timer: NodeJS.Timeout | undefined;
@@ -734,7 +1422,7 @@ export async function buildReport(area: Area, onTiming?: (id: string, ms: number
             const body = await Promise.race([def.run(ctx), late]).finally(() => clearTimeout(timer));
             onTiming?.(def.id, Date.now() - start);
             const lines = body.lines || [];
-            return { ...base, status: lines.length ? 'ok' : 'none', note: lines.length ? body.note || '' : def.none, lines, places: body.places || [] };
+            return { ...base, source: body.source || def.source, status: lines.length ? 'ok' : 'none', note: lines.length ? body.note || '' : body.none || def.none, lines, places: body.places || [], shapes: body.shapes || [] };
         } catch (err) {
             console.error(`area-report: ${def.id}:`, err instanceof Error ? err.message : err, err instanceof Error && err.cause instanceof Error ? err.cause.message : '');
             return { ...base, status: 'error', note: 'Not available right now' };

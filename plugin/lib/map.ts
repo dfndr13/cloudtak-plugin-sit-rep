@@ -15,17 +15,20 @@ import type { Area, Place } from './state.ts';
 
 const AREA = 'area-report-area';
 const PLACES = 'area-report-places';
+const SHAPES = 'area-report-shapes';
 const DRAW = 'area-report-draw';
 const COLOR = '#ffb020';
 
 const none = (): FeatureCollection => ({ type: 'FeatureCollection', features: [] });
 
 function ensure(map: MapLibreMap): void {
-    for (const id of [AREA, PLACES, DRAW]) {
+    for (const id of [AREA, SHAPES, PLACES, DRAW]) {
         if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: none() });
     }
     if (!map.getLayer(`${AREA}-fill`)) map.addLayer({ id: `${AREA}-fill`, type: 'fill', source: AREA, paint: { 'fill-color': COLOR, 'fill-opacity': 0.06 } });
     if (!map.getLayer(`${AREA}-line`)) map.addLayer({ id: `${AREA}-line`, type: 'line', source: AREA, paint: { 'line-color': COLOR, 'line-width': 2.5 } });
+    if (!map.getLayer(`${SHAPES}-fill`)) map.addLayer({ id: `${SHAPES}-fill`, type: 'fill', source: SHAPES, filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': ['get', 'color'], 'fill-opacity': 0.12 } });
+    if (!map.getLayer(`${SHAPES}-line`)) map.addLayer({ id: `${SHAPES}-line`, type: 'line', source: SHAPES, paint: { 'line-color': ['get', 'color'], 'line-width': ['get', 'width'] } });
     if (!map.getLayer(`${DRAW}-fill`)) map.addLayer({ id: `${DRAW}-fill`, type: 'fill', source: DRAW, filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': COLOR, 'fill-opacity': 0.15 } });
     if (!map.getLayer(`${DRAW}-line`)) map.addLayer({ id: `${DRAW}-line`, type: 'line', source: DRAW, filter: ['==', ['geometry-type'], 'LineString'], paint: { 'line-color': COLOR, 'line-width': 2.5, 'line-dasharray': [2, 1] } });
     if (!map.getLayer(`${DRAW}-dot`)) map.addLayer({ id: `${DRAW}-dot`, type: 'circle', source: DRAW, filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 6, 'circle-color': COLOR, 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 2 } });
@@ -43,6 +46,15 @@ function put(id: string, data: FeatureCollection): void {
 const COLORS: Record<string, string> = {
     Hospital: '#e03131', Ambulance: '#e8590c', 'Fire/EMS station': '#e8590c', 'Police station': '#1971c2', 'Prison or jail': '#495057',
     School: '#2f9e44', College: '#2f9e44', Dam: '#0c8599', 'Power plant': '#f08c00', Wildfire: '#c92a2a', 'Prescribed burn': '#a61e4d',
+    'Nursing home': '#d6336c', Dialysis: '#d6336c', 'Urgent care': '#e03131', Pharmacy: '#ae3ec9', Fuel: '#5c940d', Grocery: '#5c940d',
+    'Animal shelter': '#9c36b5', Fairgrounds: '#9c36b5', Equestrian: '#9c36b5', 'Cooling center': '#1c7ed6', 'Warming center': '#f76707',
+    'Road closure': '#c92a2a', Crash: '#c92a2a', Hazard: '#e8590c', 'Lane closure': '#f59f00', Roadwork: '#f59f00', 'Road information': '#868e96', Call: '#1971c2',
+};
+
+const SHAPE_COLORS: Record<string, string> = {
+    'Power line': '#7048e8', 'Evacuation order or warning': '#e03131', 'Evacuation zone': '#868e96',
+    'Military operations area': '#ae3ec9', 'Restricted area': '#c92a2a', 'Prohibited area': '#c92a2a', 'Warning area': '#e8590c', 'Alert area': '#e8590c',
+    'Class B airspace': '#1971c2', 'Class C airspace': '#ae3ec9', 'Class D airspace': '#1c7ed6',
 };
 
 export function placeColor(p: Place): string {
@@ -52,7 +64,16 @@ export function placeColor(p: Place): string {
 /** Put the current area and the chosen sections' places on the map */
 export function redraw(): void {
     put(AREA, state.area ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: toRaw(state.area) }] } : none());
-    const places = (state.report?.sections || []).filter((s) => state.shown.includes(s.id)).flatMap((s) => s.places);
+    const shown = (state.report?.sections || []).filter((s) => state.shown.includes(s.id));
+    put(SHAPES, {
+        type: 'FeatureCollection',
+        features: shown.flatMap((s) => s.shapes || []).map((sh) => ({
+            type: 'Feature',
+            properties: { color: SHAPE_COLORS[sh.kind] || '#7048e8', width: sh.kind === 'Power line' ? 1.5 : 2 },
+            geometry: sh.closed ? { type: 'Polygon', coordinates: [sh.coords] } : { type: 'LineString', coordinates: sh.coords },
+        })),
+    });
+    const places = shown.flatMap((s) => s.places);
     put(PLACES, {
         type: 'FeatureCollection',
         features: places.map((p) => ({ type: 'Feature', properties: { color: placeColor(p) }, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } })),
@@ -62,7 +83,7 @@ export function redraw(): void {
 export function removeLayers(): void {
     try {
         const map = hostApi().map;
-        for (const id of [AREA, PLACES, DRAW]) {
+        for (const id of [AREA, SHAPES, PLACES, DRAW]) {
             for (const part of ['fill', 'line', 'dot']) if (map.getLayer(`${id}-${part}`)) map.removeLayer(`${id}-${part}`);
             if (map.getSource(id)) map.removeSource(id);
         }
