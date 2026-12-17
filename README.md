@@ -4,7 +4,7 @@ A read-only situation report for any area in the United States, from public agen
 
 This is an independent CloudTAK plugin inspired by takwerx's Sit Rep for ATAK. It is not made or supported by takwerx.
 
-**In development.** The report and the CloudTAK panel are built. There is no installer yet.
+**In development.** The report, the CloudTAK panel and the installer are built.
 
 ## Using it
 
@@ -32,6 +32,19 @@ The outline, the drawing and the places show only in your own browser. They are 
 | Recent earthquakes | USGS |
 
 Each section is fetched on its own. If a source does not answer, that section says so and the rest of the report still works.
+
+## Install
+
+Needs CloudTAK v14.17.0 or later.
+
+```bash
+bash install.sh /path/to/CloudTAK
+cd /path/to/CloudTAK && docker compose up -d --build api
+```
+
+Before updating CloudTAK with `git pull`, run `bash install.sh --revert /path/to/CloudTAK`, then install again afterwards. To uninstall, run `bash install.sh --remove /path/to/CloudTAK` and rebuild.
+
+The CloudTAK server needs outbound HTTPS to the sources above. No API keys are needed.
 
 ## Files
 

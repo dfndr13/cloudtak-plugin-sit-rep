@@ -7,5 +7,16 @@
   "description": "Sit Rep for CloudTAK: a situation report for any US area from public agency data.",
   "scripts": {
     "check": "node scripts/check.mjs"
+  },
+  "cloudtak": {
+    "minVersion": "14.17.0"
+  },
+  "cloudtakMarketplace": {
+    "touches": [
+      ".dockerignore",
+      "app/.gitignore",
+      "api/test/fixtures/get_schema.json"
+    ],
+    "revert": "install.sh --revert"
   }
 }
