@@ -2,11 +2,11 @@
 
 A read-only situation report for any area in the United States, inside CloudTAK, from public agency data and the Sit Rep catalogs.
 
-> An independent CloudTAK plugin, inspired by takwerx's [Sit Rep](https://github.com/takwerx/sit-rep) for ATAK.
+> **Made in collaboration with [TAKWERX](https://github.com/takwerx)**, based on the idea of their [Sit Rep](https://github.com/takwerx/sit-rep) for ATAK.
 >
-> **Much of the data comes through TAKWERX.** Evacuation zones, road incidents, hospitals, airspace, power lines and more are read from the Sit Rep catalogs that TAKWERX publishes, used with their permission. Some of it goes through their relay. Thank you.
+> Much of the data comes through TAKWERX: evacuation zones, road incidents, hospitals, airspace, power lines and more are read from the Sit Rep catalogs they publish, with their permission. The Genasys Protect evacuation zones come through TAKWERX's own connection to Genasys. Thank you.
 >
-> **The plugin itself is not made or supported by TAKWERX.** Please report problems here, not to TAKWERX.
+> Found a problem? Please [open an issue here](https://github.com/dfndr13/cloudtak-plugin-area-report/issues). Data problems are passed on to TAKWERX.
 >
 > The data belongs to the agencies and projects named in each section of the report.
 

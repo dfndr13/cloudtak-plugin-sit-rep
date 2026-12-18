@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3
+
+- The panel and the README say that Sit Rep for CloudTAK is made in collaboration with TAKWERX.
+
 ## 0.2.2
 
 - Fix: evacuation orders in California and Oregon could be missing. Sit Rep read only Genasys Protect there; it now also reads the other feeds in the Sit Rep catalog (Cal OES, CAL FIRE, Oregon OEM and county feeds) and lists each zone once.
