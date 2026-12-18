@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- The installer refuses a CloudTAK older than v14.17.0 and changes nothing. Before, it installed anyway and the CloudTAK build could fail.
+- Fix: if CloudTAK turned the plugin on twice in a row, an extra map watcher kept running.
+- README: minimum CloudTAK version, full install steps and a TAK Portal section.
+- A build check runs on every change and once a day against the oldest supported and the newest CloudTAK.
+
 ## 0.2.0
 
 - New sections from the Sit Rep catalogs (TAKWERX), used with their permission: evacuation zones, road incidents, calls for service, airspace, hospitals (ER, trauma level, burn and pediatric care, helipad), nursing homes and dialysis, supplies and services, cooling and warming centers, power lines.

@@ -1,12 +1,13 @@
 {
   "name": "cloudtak-plugin-area-report",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "license": "AGPL-3.0",
   "private": true,
   "type": "module",
   "description": "Sit Rep for CloudTAK: a situation report for any US area from public agency data.",
   "scripts": {
-    "check": "node scripts/check.mjs"
+    "check": "node scripts/check.mjs",
+    "versions": "bash scripts/versions.sh"
   },
   "cloudtak": {
     "minVersion": "14.17.0"

@@ -1,0 +1,82 @@
+# Build check: install Sit Rep into a clean CloudTAK with its own install.sh, run the same
+# steps as CloudTAK's own image build (lint, type checks, builds), and make sure removing it
+# leaves CloudTAK clean. Runs on every push, daily, and by hand, against the oldest supported
+# CloudTAK and the latest release. A failed daily run opens one issue per CloudTAK version.
+# It never asks the live data sources for anything.
+name: Build check
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '53 13 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+# An empty Docker configuration: Docker Hub refuses the login that GitHub's machines come with,
+# and the public images need none
+env:
+  DOCKER_CONFIG: /tmp/docker-no-login
+
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.pick.outputs.list }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version numbers agree
+        run: bash scripts/versions.sh
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          min=$(jq -r '.cloudtak.minVersion' package.json)
+          latest=$(gh api repos/dfpc-coe/CloudTAK/releases/latest --jq .tag_name)
+          echo "list=$(printf '%s\n' "v$min" "$latest" | sort -u | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        cloudtak: ${{ fromJSON(needs.versions.outputs.list) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sitrep
+      - name: Clone CloudTAK
+        run: git clone --quiet --depth 1 --branch "${{ matrix.cloudtak }}" https://github.com/dfpc-coe/CloudTAK.git cloudtak
+      - name: Install
+        run: bash sitrep/install.sh cloudtak
+      - name: CloudTAK image build (its own lint, type checks and builds)
+        run: docker build -t cloudtak-sitrep cloudtak
+      - name: Sit Rep is in the image
+        run: |
+          docker run --rm --entrypoint sh cloudtak-sitrep -c '
+            cd /home/etl &&
+            ls api/dist/stateless/routes/plugin-area-report.js api/dist/stateless/lib/area-report.js &&
+            grep -rl home-menu-area-report app/dist/assets'
+      - name: Remove leaves CloudTAK clean
+        run: |
+          set -euo pipefail
+          bash sitrep/install.sh --remove cloudtak
+          test -z "$(git -C cloudtak status --short --ignored)"
+      - name: Open an issue (daily run only)
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CT: ${{ matrix.cloudtak }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        working-directory: sitrep
+        run: |
+          set -euo pipefail
+          title="Build check failed on CloudTAK $CT"
+          [ "$(gh issue list --state open --search "\"$title\" in:title" --json number --jq length)" = 0 ] || exit 0
+          gh issue create --title "$title" --body "Sit Rep did not install or build on a clean CloudTAK $CT. Run: $RUN_URL"

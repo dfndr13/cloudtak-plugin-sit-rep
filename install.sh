@@ -28,6 +28,8 @@
 #     docker compose up -d --build api
 set -euo pipefail
 
+MIN_CLOUDTAK="14.17.0"   # oldest CloudTAK this works with; keep equal to package.json and README.md
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE=install
 FIXTURE_OPT=0
@@ -174,6 +176,22 @@ if [ "$MODE" != install ]; then
     fi
     echo "    cd $CT && docker compose up -d --build api"
     exit 0
+fi
+
+# Too old a CloudTAK would fail to build: stop before changing anything
+ct_version=""
+for f in package.json api/package.json; do
+    [ -f "$CT/$f" ] || continue
+    ct_version="$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([0-9][0-9.]*\).*/\1/p' "$CT/$f" | sed -n 1p)"
+    [ -z "$ct_version" ] || break
+done
+if [ -z "$ct_version" ]; then
+    echo "ERROR: cannot read the CloudTAK version in $CT. Nothing was changed." >&2
+    exit 1
+fi
+if [ "$(printf '%s\n' "$MIN_CLOUDTAK" "$ct_version" | sort -V | sed -n 1p)" != "$MIN_CLOUDTAK" ]; then
+    echo "ERROR: Sit Rep needs CloudTAK v$MIN_CLOUDTAK or newer; this is v$ct_version. Nothing was changed." >&2
+    exit 1
 fi
 
 echo "Installing Sit Rep for CloudTAK into $CT"

@@ -10,6 +10,8 @@ A read-only situation report for any area in the United States, inside CloudTAK,
 >
 > The data belongs to the agencies and projects named in each section of the report.
 
+**Minimum CloudTAK: v14.17.0**. No upper limit.
+
 ## Using it
 
 Open **Sit Rep** in the CloudTAK menu and pick an area: search for a county or city, draw an area by tapping its corners, use what the map shows, or use a shape already on your map. Sections with places have a **Show on map** switch. **Copy** copies the whole report as text.
@@ -62,16 +64,56 @@ The catalog addresses are for this plugin. Please do not use them as a public AP
 
 ## Install
 
-Needs CloudTAK v14.17.0 or later.
+You need shell access to the CloudTAK server. Replace `/path/to/CloudTAK` with your CloudTAK folder.
 
 ```bash
-bash install.sh /path/to/CloudTAK
+git clone https://github.com/dfndr13/cloudtak-plugin-area-report.git
+bash cloudtak-plugin-area-report/install.sh /path/to/CloudTAK
 cd /path/to/CloudTAK && docker compose up -d --build api
 ```
 
-Before updating CloudTAK with `git pull`, run `bash install.sh --revert /path/to/CloudTAK`, then install again afterwards. To uninstall, run `bash install.sh --remove /path/to/CloudTAK` and rebuild.
+The last step rebuilds CloudTAK. Reload CloudTAK in the browser afterwards, and **Sit Rep** is in the menu.
+
+- **Update Sit Rep:** run `git pull` in the plugin folder, then the last two commands again.
+- **Update CloudTAK:** before `git pull` in CloudTAK, run `bash install.sh --revert /path/to/CloudTAK` from the plugin folder. Afterwards, install again.
+- **Uninstall:** run `bash install.sh --remove /path/to/CloudTAK` from the plugin folder, then rebuild.
 
 The CloudTAK server needs outbound HTTPS to the sources above. No API keys are needed.
+
+## TAK Portal Marketplace
+
+### Configuration required
+
+No additional configuration required. The browser only talks to CloudTAK, so there is nothing to add to the Content-Security-Policy or the Plugin Proxy.
+
+### Catalog entry
+
+```json
+{
+  "id": "area-report",
+  "name": "Sit Rep",
+  "description": "A read-only situation report for any US area from public agency data and the TAKWERX Sit Rep catalogs.",
+  "repo": "https://github.com/dfndr13/cloudtak-plugin-area-report.git",
+  "ref": "main",
+  "added": "2026-12-18",
+  "maintainer": "dfndr13",
+  "web": { "source": "plugin", "dest": "area-report" },
+  "routes": { "source": "server" },
+  "exclude": ["**/*.md"],
+  "detectAliases": ["cloudtak-plugin-area-report"],
+  "detect": ["api/web/plugins/area-report/index.ts", "app/plugins/area-report/index.ts"]
+}
+```
+
+TAK Portal reads the version and the minimum CloudTAK version from `package.json`, and installs with `install.sh`.
+
+## What it uses from CloudTAK
+
+No CloudTAK file is imported by the browser part, only the plugin API and packages CloudTAK already ships. These are worth checking after a big CloudTAK update:
+
+- `plugin/lib/vendor/MenuTemplate.vue` is a copy of CloudTAK's menu frame.
+- `plugin/lib/host.ts` reads the login token from where CloudTAK keeps it.
+- The server part imports `common/auth.ts` and `stateless/config.ts`.
 
 ## Files
 
@@ -80,6 +122,7 @@ The CloudTAK server needs outbound HTTPS to the sources above. No API keys are n
 - `server/plugin-area-report.ts`: the CloudTAK routes. Goes in `api/stateless/routes/`.
 - `scripts/try.mjs`: prints a report without CloudTAK: `node scripts/try.mjs Salina KS city` (Node 24 or later).
 - `scripts/check.mjs`: checks the report engine against the live sources.
+- `scripts/versions.sh`: checks that the version and the minimum CloudTAK version are the same everywhere.
 
 ## Credits
 
