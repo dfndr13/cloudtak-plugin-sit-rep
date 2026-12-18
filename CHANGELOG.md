@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.4
+
+- The repository is now called `cloudtak-plugin-sit-rep`. Old links still work, and nothing changes for an installed copy: inside CloudTAK the plugin keeps the name `area-report`.
+
 ## 0.2.3
 
 - The panel and the README say that Sit Rep for CloudTAK is made in collaboration with TAKWERX.

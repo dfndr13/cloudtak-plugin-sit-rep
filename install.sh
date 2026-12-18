@@ -2,7 +2,7 @@
 #
 # Sit Rep for CloudTAK - installer
 #
-# Usage, from a clone of https://github.com/dfndr13/cloudtak-plugin-area-report:
+# Usage, from a clone of https://github.com/dfndr13/cloudtak-plugin-sit-rep:
 #     bash install.sh [--with-test-fixture] <path-to-your-CloudTAK-checkout>
 #     bash install.sh --revert <path-to-your-CloudTAK-checkout>
 #     bash install.sh --remove <path-to-your-CloudTAK-checkout>
