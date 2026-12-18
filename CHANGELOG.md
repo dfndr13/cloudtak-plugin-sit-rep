@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (in development)
+## 0.2.0
 
 - New sections from the Sit Rep catalogs (TAKWERX), used with their permission: evacuation zones, road incidents, calls for service, airspace, hospitals (ER, trauma level, burn and pediatric care, helipad), nursing homes and dialysis, supplies and services, cooling and warming centers, power lines.
 - Hospitals moved out of "Hospitals, stations and schools" into their own section. If the hospital catalog is not available, the shorter USGS list is used.

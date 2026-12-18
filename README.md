@@ -2,9 +2,13 @@
 
 A read-only situation report for any area in the United States, inside CloudTAK, from public agency data and the Sit Rep catalogs.
 
-Independent plugin, inspired by takwerx's Sit Rep for ATAK. Data from the Sit Rep catalogs is used with TAKWERX's permission.
-
-**In development.** The report, the CloudTAK panel and the installer are built.
+> An independent CloudTAK plugin, inspired by takwerx's [Sit Rep](https://github.com/takwerx/sit-rep) for ATAK.
+>
+> **Much of the data comes through TAKWERX.** Evacuation zones, road incidents, hospitals, airspace, power lines and more are read from the Sit Rep catalogs that TAKWERX publishes, used with their permission. Some of it goes through their relay. Thank you.
+>
+> **The plugin itself is not made or supported by TAKWERX.** Please report problems here, not to TAKWERX.
+>
+> The data belongs to the agencies and projects named in each section of the report.
 
 ## Using it
 
@@ -77,6 +81,15 @@ The CloudTAK server needs outbound HTTPS to the sources above. No API keys are n
 - `scripts/try.mjs`: prints a report without CloudTAK: `node scripts/try.mjs Salina KS city` (Node 24 or later).
 - `scripts/check.mjs`: checks the report engine against the live sources.
 
+## Credits
+
+- **[TAKWERX](https://github.com/takwerx)**: the idea, from [Sit Rep](https://github.com/takwerx/sit-rep) for ATAK, and the Sit Rep catalogs and relay behind many sections.
+- **Genasys Protect** and the county and state agencies that publish evacuation zones.
+- **OpenStreetMap contributors**: power lines, under the [Open Database License](https://www.openstreetmap.org/copyright).
+- **[Overture Maps Foundation](https://overturemaps.org)**: supplies and services, and the power line data set.
+- **[CloudTAK](https://github.com/dfpc-coe/CloudTAK)**: the menu frame (`plugin/lib/vendor/MenuTemplate.vue`) is copied from it, under AGPL-3.0.
+- Every public agency listed under [What a report covers](#what-a-report-covers).
+
 ## License
 
-AGPL-3.0
+AGPL-3.0, like CloudTAK. See [LICENSE](LICENSE).
