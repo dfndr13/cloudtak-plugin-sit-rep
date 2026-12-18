@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2
+
+- Fix: evacuation orders in California and Oregon could be missing. Sit Rep read only Genasys Protect there; it now also reads the other feeds in the Sit Rep catalog (Cal OES, CAL FIRE, Oregon OEM and county feeds) and lists each zone once.
+- Every evacuation line names who published it, such as Genasys Protect. An order that has not changed for a week shows its date.
+- If an evacuation feed does not answer, the report says orders may be missing.
+- A 911 call feed is read at most every 5 minutes, also when it failed.
+
 ## 0.2.1
 
 - The installer refuses a CloudTAK older than v14.17.0 and changes nothing. Before, it installed anyway and the CloudTAK build could fail.

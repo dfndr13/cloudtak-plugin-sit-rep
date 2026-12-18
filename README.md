@@ -24,7 +24,7 @@ The outline, the drawing, the places and the lines (power lines, airspace, evacu
 |---|---|
 | Jurisdiction | US Census Bureau |
 | Weather alerts, weather and daylight | National Weather Service |
-| Evacuation zones | Genasys Protect and county or state agencies, through the Sit Rep catalogs |
+| Evacuation zones | Genasys Protect, Cal OES, CAL FIRE, Oregon OEM and county or state agencies (named with the zones), through the Sit Rep catalogs |
 | Road incidents | Each state's traveler information system (the state agency is named with each incident), through the Sit Rep catalogs |
 | Calls for service | The agency's own public call feed, listed in the Sit Rep catalogs (a few cities) |
 | Flight restrictions | FAA |
@@ -57,7 +57,7 @@ TAKWERX publishes the catalogs behind Sit Rep and lets this plugin use them. The
 - It fetches only while someone makes a report, never ahead of time, and only from the CloudTAK server. The browser never sees the catalog addresses.
 - It checks each catalog at most once a day, asking with the catalog's ETag, and takes addresses from the catalogs.
 - If a catalog's layout is not what this version expects, that section says "Not available" and the rest of the report still works.
-- A city's call feed is read from the agency itself, at most every 5 minutes, and only when a report covers that city.
+- A city's call feed is read from the agency itself, at most every 5 minutes even if it failed, and only when a report covers that city.
 - Each section shows the original source of its data and any terms the catalog gives, and the panel shows "Data: Sit Rep catalogs (TAKWERX)".
 
 The catalog addresses are for this plugin. Please do not use them as a public API for other apps. Report data problems as an issue on this repository, and they will be passed on.
@@ -127,7 +127,7 @@ No CloudTAK file is imported by the browser part, only the plugin API and packag
 ## Credits
 
 - **[TAKWERX](https://github.com/takwerx)**: the idea, from [Sit Rep](https://github.com/takwerx/sit-rep) for ATAK, and the Sit Rep catalogs and relay behind many sections.
-- **Genasys Protect** and the county and state agencies that publish evacuation zones.
+- **Genasys Protect**, and the county and state agencies that publish evacuation zones.
 - **OpenStreetMap contributors**: power lines, under the [Open Database License](https://www.openstreetmap.org/copyright).
 - **[Overture Maps Foundation](https://overturemaps.org)**: supplies and services, and the power line data set.
 - **[CloudTAK](https://github.com/dfpc-coe/CloudTAK)**: the menu frame (`plugin/lib/vendor/MenuTemplate.vue`) is copied from it, under AGPL-3.0.

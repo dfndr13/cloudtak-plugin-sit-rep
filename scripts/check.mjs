@@ -26,7 +26,8 @@ const cross = await buildReport(sq(-97.5, 38.7, -97.3, 38.8));
 globalThis.fetch = real;
 const failed = cross.sections.filter((s) => s.status === 'error').map((s) => s.id);
 console.log('\nWeather service down, across a county line:', cross.area.counties, 'failed:', failed);
-assert.deepEqual(failed, ['alerts', 'weather']);
+// The USGS elevation service is often slow, so it may be missing too
+assert.deepEqual(failed.filter((id) => id !== 'terrain'), ['alerts', 'weather']);
 assert.equal(cross.area.counties.length, 2);
 
 // --- Sit Rep catalogs (TAKWERX): their rules -------------------------------
@@ -71,5 +72,42 @@ globalThis.fetch = real;
 const feed = asked.filter((u) => u.startsWith('https://data.seattle.gov/')).length;
 console.log('Seattle call feed reads over two reports:', feed, '|', c1.sections.find((s) => s.id === 'calls').lines.map((l) => `${l.label}: ${l.value}`).join(' | ').slice(0, 160));
 assert.equal(feed, 1);
+
+// The same when the feed is down: it is not asked again at once
+forgetKept();
+asked.length = 0;
+globalThis.fetch = watch((u, o) => (u.startsWith('https://data.seattle.gov/') ? Promise.resolve(new Response('', { status: 500 })) : real(u, o)));
+const d1 = await buildReport(sq(-122.36, 47.6, -122.3, 47.63));
+await buildReport(sq(-122.36, 47.6, -122.3, 47.63));
+globalThis.fetch = real;
+assert.equal(asked.filter((u) => u.startsWith('https://data.seattle.gov/')).length, 1, 'failed feed asked again');
+assert.ok(d1.sections.find((s) => s.id === 'calls').lines.some((l) => l.value.includes('not available')));
+
+// Evacuation feeds: every feed is read, each zone is listed once with its publisher, a missing feed is said
+const zone = (attributes) => ({ attributes, geometry: { rings: [[[-118, 33], [-118, 34], [-117, 34], [-117, 33], [-118, 33]]] } });
+const also = (publisher, name, status_field = 'zone_status', name_field = 'zone_id') => ({ url: `https://feeds.example.com/${name}/FeatureServer`, layer: 0, publisher, where: '1=1', status_field, name_field });
+const evacFake = (down) => watch((u, o) => {
+    if (u.endsWith('/evaczone/catalog.json')) return json({ format: 1, sources: [{ ...also('Genasys', 'x'), url: 'https://cams.takwerx.org/evaczone/genasys/FeatureServer', where: "state_abbr = 'CA'", title: 'California', st: 'CA', kind: 'live', also: [also('Cal OES', 'caloes', 'STATUS', 'ZONE_ID'), also('CAL FIRE', 'calfire'), also('County A', 'county')] }] });
+    if (u.startsWith('https://cams.takwerx.org/evaczone/')) return json({ features: [zone({ zone_id: 'US-CA-XTU-PVL-E030', zone_status: 'Evacuation Order' }), zone({ zone_id: 'US-CA-XTU-PVL-E031', zone_status: 'Lifted' }), zone({ zone_id: 'US-CA-XTU-PVL-E032', zone_status: 'Normal' })] });
+    if (u.includes('/caloes/')) return json({ features: [zone({ ZONE_ID: 'US-CA-XTU-PVL-E030', STATUS: 'Evacuation Order' }), zone({ ZONE_ID: 'US-CA-XTU-PVL-E032', STATUS: 'Evacuation Warning' })] });
+    if (u.includes('/calfire/')) return json({ features: [zone({ zone_id: 'PVL-E030', zone_status: 'Evacuation Order' }), zone({ zone_id: 'Test Fire', zone_status: 'Evacuation Order', last_updated: '2026-01-05 10:00:00' })] });
+    if (u.includes('/county/')) return down ? Promise.resolve(new Response('', { status: 500 })) : json({ features: [] });
+    return real(u, o);
+});
+for (const down of [false, true]) {
+    forgetKept();
+    globalThis.fetch = evacFake(down);
+    const evac = (await buildReport(sq(-117.7, 33.45, -117.63, 33.5))).sections.find((s) => s.id === 'evac');
+    globalThis.fetch = real;
+    const text = evac.lines.map((l) => `${l.label}: ${l.value}`);
+    console.log(`\nEvacuation feeds${down ? ', one down' : ''}:`, text, evac.source);
+    assert.equal(text.filter((l) => l.includes('E030')).length, 1);
+    assert.equal(text[0], 'Evacuation Order, Genasys Protect: US-CA-XTU-PVL-E030');
+    assert.equal(text[1], 'Evacuation Warning, Cal OES: US-CA-XTU-PVL-E032');
+    assert.match(text[2], /^Evacuation Order, CAL FIRE: Test Fire\. Last changed /);
+    assert.match(text[3], /^No order, Genasys Protect: 2 zones/);
+    assert.equal(evac.shapes.length, 3);
+    assert.equal(text.some((l) => /County A did not answer/.test(l)), down);
+}
 
 console.log('\nALL CHECKS PASSED');
