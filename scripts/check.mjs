@@ -42,7 +42,9 @@ const changed = await buildReport(sq(-97.65, 38.8, -97.58, 38.86));
 globalThis.fetch = real;
 const st = Object.fromEntries(changed.sections.map((s) => [s.id, s.status]));
 console.log('\nCatalog layout changed:', JSON.stringify(st));
-for (const id of ['care', 'supplies', 'powerlines', 'evac', 'calls', 'centers']) assert.equal(st[id], 'error', id);
+for (const id of ['care', 'supplies', 'powerlines', 'calls', 'centers']) assert.equal(st[id], 'error', id);
+// Saline County has its own evacuation list, so that section goes on without the catalog and says what is missing
+assert.ok(changed.sections.find((s) => s.id === 'evac').lines.some((l) => l.label === 'Incomplete'));
 assert.equal(st.hospitals, 'ok');
 assert.match(changed.sections.find((s) => s.id === 'hospitals').source, /USGS/);
 assert.equal(st.people, 'ok');
@@ -109,5 +111,71 @@ for (const down of [false, true]) {
     assert.equal(evac.shapes.length, 3);
     assert.equal(text.some((l) => /County A did not answer/.test(l)), down);
 }
+
+// Local sources: what a county publishes itself
+const H = 3600 * 1000;
+const now = Date.now();
+const salina = sq(-97.65, 38.8, -97.58, 38.86);
+const road = (attributes, path = [[-97.62, 38.82], [-97.61, 38.82]]) => ({ attributes, geometry: { paths: [path] } });
+const ring = { rings: [[[-97.63, 38.81], [-97.63, 38.83], [-97.6, 38.83], [-97.6, 38.81], [-97.63, 38.81]]] };
+const at = { x: -97.61, y: 38.83 };
+const localFake = (down) => watch((u, o) => {
+    if (!u.startsWith('https://services2.arcgis.com/cuBVqVP04yYSBGZ9/')) return real(u, o);
+    if (down) return Promise.resolve(new Response('', { status: 500 }));
+    if (u.includes('/RoadClosures_public') && u.includes('/1/query')) return json({ features: [
+        road({ street: 'A St', laneimpact: 'All Lanes', starttime: now - H, endtime: now + 48 * H }),
+        road({ street: 'B St', laneimpact: 'Alternating One Way', description: 'Closed to replace a culvert.', starttime: now - H }),
+        road({ street: 'C St', laneimpact: 'Some Lanes', starttime: now + 48 * H }),
+        road({ street: 'Ended St', laneimpact: 'All Lanes', starttime: now - 48 * H, endtime: now - H }),
+        road({ street: 'Later St', laneimpact: 'All Lanes', starttime: now + 30 * 24 * H }),
+        road({ street: 'Off St', laneimpact: 'All Lanes', activeincid: 'No' }),
+        road({ street: 'Test', laneimpact: 'All Lanes' }),
+        road({ street: 'Far St', laneimpact: 'All Lanes' }, [[-97.7, 38.7], [-97.69, 38.7]]),
+    ] });
+    if (u.includes('/NoticesAndEvacuations_public')) return json({ features: [
+        { attributes: { incidentnm: 'test', evactype: 'Level 2', activeincid: 'Yes' }, geometry: ring },
+        { attributes: { incidentnm: 'River flood', zonename: 'East', evactype: 'Level 3', startdate: now - H, activeincid: 'Yes', EditDate: now - H }, geometry: ring },
+        { attributes: { incidentnm: 'Old flood', evactype: 'Level 3', enddate: now - H, activeincid: 'Yes' }, geometry: ring },
+    ] });
+    if (u.includes('/Resources_public') && u.includes('/1/query')) return json({ features: [
+        { attributes: { facname: 'Shelter 1', status: 'Open', publicview: 'Yes', numbeds: 40, allowpets: 'Yes' }, geometry: at },
+        { attributes: { facname: 'Shelter 2', status: 'Closed', publicview: 'Yes' }, geometry: at },
+    ] });
+    if (u.includes('/Resources_public') && u.includes('/0/query')) return json({ features: [{ attributes: { name: 'Point 1', status: 'Open', publicview: 'Yes', water: 'Yes', ice: 'Yes' }, geometry: at }] });
+    if (u.includes('/RoadClosures_public')) return json({ features: [] });
+    return real(u, o);
+});
+const part = (r, id) => r.sections.find((s) => s.id === id);
+const say = (s) => s.lines.map((l) => `${l.label}: ${l.value}`);
+forgetKept();
+asked.length = 0;
+globalThis.fetch = localFake(false);
+const l1 = await buildReport(salina);
+globalThis.fetch = real;
+const own = say(part(l1, 'roads')).filter((l) => l.includes('Saline County'));
+console.log('\nLocal sources:', own, say(part(l1, 'evac')), say(part(l1, 'shelters')), say(part(l1, 'local')));
+assert.deepEqual(own.map((l) => l.split(' (')[0]).sort(), ['Lane closure: C St', 'Road closure: A St', 'Road closure: B St']);
+assert.ok(own.find((l) => l.includes('C St')).includes('starts '));
+assert.equal(part(l1, 'roads').shapes.length, 3);
+assert.equal(say(part(l1, 'evac'))[0], 'Mandatory evacuation order, Saline County, KS: River flood East');
+assert.ok(!say(part(l1, 'evac')).some((l) => /test|Old flood/.test(l)));
+assert.deepEqual(part(l1, 'shelters').places.map((p) => p.name).sort(), ['Point 1', 'Shelter 1']);
+assert.ok(part(l1, 'local').places.some((p) => p.kind === 'Outdoor siren') && part(l1, 'local').shapes.some((s) => s.kind === 'Levee'));
+// Contact names, phones and emails in those layers are never asked for
+for (const u of asked.filter((x) => x.includes('cuBVqVP04yYSBGZ9'))) assert.doesNotMatch(decodeURIComponent(u), /poc(name|phone|email)|outFields=\*/);
+// The county down: said so, and the state's part still works
+forgetKept();
+globalThis.fetch = localFake(true);
+const l2 = await buildReport(salina);
+globalThis.fetch = real;
+console.log('County down:', say(part(l2, 'roads')), say(part(l2, 'evac')), say(part(l2, 'shelters')), say(part(l2, 'local')));
+for (const id of ['roads', 'evac', 'shelters']) assert.ok(say(part(l2, id)).some((l) => l.startsWith('Incomplete: Saline County, KS')), id);
+// A county with no local list: no extra sections, and the county is not asked
+asked.length = 0;
+globalThis.fetch = watch();
+const l3 = await buildReport(sq(-97.4, 37.65, -97.3, 37.72));
+globalThis.fetch = real;
+assert.ok(!part(l3, 'shelters') && !part(l3, 'local'));
+assert.ok(!asked.some((u) => u.includes('cuBVqVP04yYSBGZ9') || u.includes('salina.org')));
 
 console.log('\nALL CHECKS PASSED');

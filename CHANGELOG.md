@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- Local sources: where a county or city publishes its own closures, notices or maps, a report for that area now includes them. This works for any county that is added to the list. The list has one so far: Saline County, Kansas.
+- Road incidents include the county's own closures and detours, drawn as lines on the map. Closures past their end date are left out.
+- Evacuation zones include the county's own notices.
+- New section: Shelters and supply points that the county lists as open.
+- New section: Local resources (fire districts, outdoor warning sirens, levees, storm water pumps).
+- Local data shows only in reports that cover that county. Reports for every other area are unchanged: no extra sections, and the county's site is not asked.
+- README: how to add a county.
+
 ## 0.2.4
 
 - The repository is now called `cloudtak-plugin-sit-rep`. Old links still work, and nothing changes for an installed copy: inside CloudTAK the plugin keeps the name `area-report`.
