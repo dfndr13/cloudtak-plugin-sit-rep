@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- Fix: CloudTAK v14.21.1 and newer did not start with Sit Rep installed. CloudTAK now needs every route to say who may use it, and stops if one does not. Every Sit Rep route now says so. Install this version before you rebuild on CloudTAK v14.21.1 or newer.
+- The daily build check also loads the routes the way newer CloudTAK does and calls each one without a login (`scripts/routes.mjs`).
+
 ## 0.3.0
 
 - Local sources: where a county or city publishes its own closures, notices or maps, a report for that area now includes them. This works for any county that is added to the list. The list has one so far: Saline County, Kansas.

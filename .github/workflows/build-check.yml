@@ -63,6 +63,8 @@ jobs:
             cd /home/etl &&
             ls api/dist/stateless/routes/plugin-area-report.js api/dist/stateless/lib/area-report.js &&
             grep -rl home-menu-area-report app/dist/assets'
+      - name: Routes load on newer CloudTAK and ask for a login
+        run: docker run --rm -v "$PWD/sitrep/scripts/routes.mjs:/routes.mjs:ro" --entrypoint node cloudtak-sitrep /routes.mjs /home/etl/api
       - name: Remove leaves CloudTAK clean
         run: |
           set -euo pipefail
